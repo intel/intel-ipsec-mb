@@ -18,28 +18,32 @@ if(multi_config_gen)
 endif()
 
 # safe check requires SAFE_DATA enabled library and is only run on release build
+# tests are split per architecture so they can run in parallel
 if(SAFE_DATA)
-  add_test(
-    NAME SAFE_CHECK::64B
-    COMMAND ${SAFE_CHECK_APP} --job-size 64 --num-jobs 1
-    CONFIGURATIONS Release
-    WORKING_DIRECTORY ${TEST_APP_BIN_DIR})
+  foreach(ARCH SSE AVX2 AVX512 AVX10)
+    add_test(
+      NAME SAFE_CHECK::64B::${ARCH}
+      COMMAND ${SAFE_CHECK_APP} --arch ${ARCH} --job-size 64 --num-jobs 1
+      CONFIGURATIONS Release
+      WORKING_DIRECTORY ${TEST_APP_BIN_DIR})
 
-  add_test(
-    NAME SAFE_CHECK::64B::BURST
-    COMMAND ${SAFE_CHECK_APP} --job-size 64 --num-jobs 16 --burst-api
-    CONFIGURATIONS Release
-    WORKING_DIRECTORY ${TEST_APP_BIN_DIR})
+    add_test(
+      NAME SAFE_CHECK::64B::BURST::${ARCH}
+      COMMAND ${SAFE_CHECK_APP} --arch ${ARCH} --job-size 64 --num-jobs 16
+              --burst-api
+      CONFIGURATIONS Release
+      WORKING_DIRECTORY ${TEST_APP_BIN_DIR})
 
-  add_test(
-    NAME SAFE_CHECK::EXT::SWEEP
-    COMMAND ${SAFE_CHECK_APP} --job-size 16:16:512
-    CONFIGURATIONS Release
-    WORKING_DIRECTORY ${TEST_APP_BIN_DIR})
+    add_test(
+      NAME SAFE_CHECK::EXT::SWEEP::${ARCH}
+      COMMAND ${SAFE_CHECK_APP} --arch ${ARCH} --job-size 16:16:512
+      CONFIGURATIONS Release
+      WORKING_DIRECTORY ${TEST_APP_BIN_DIR})
 
-  add_test(
-    NAME SAFE_CHECK::EXT::SWEEP::BURST
-    COMMAND ${SAFE_CHECK_APP} --job-size 16:16:512 --burst-api
-    CONFIGURATIONS Release
-    WORKING_DIRECTORY ${TEST_APP_BIN_DIR})
+    add_test(
+      NAME SAFE_CHECK::EXT::SWEEP::BURST::${ARCH}
+      COMMAND ${SAFE_CHECK_APP} --arch ${ARCH} --job-size 16:16:512 --burst-api
+      CONFIGURATIONS Release
+      WORKING_DIRECTORY ${TEST_APP_BIN_DIR})
+  endforeach()
 endif()
