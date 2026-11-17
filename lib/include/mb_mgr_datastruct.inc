@@ -318,6 +318,7 @@ FIELD   _nca4_msg_len,          2*8,                    8       ; original messa
 FIELD   _nca4_bytes_processed,  2*8,                    8       ; msg bytes already done
 FIELD   _nca4_digest,           2*16,                   16      ; persisted POLYVAL digest per lane
 FIELD   _nca4_phase,            2*8,                    8       ; per-lane state machine phase
+FIELD   _nca4_hkp,              16*32,                  32      ; packed HK^8..HK^1, KK^8..KK^1: entry*32 + lane*16
 FIELD   _nca4_road_block,       8,                      8       ; sentinel for IMB_OOO_ROAD_BLOCK
 END_FIELDS
 %assign _MB_MGR_SNOW5G_NCA4_EXT_size    _FIELD_OFFSET
@@ -330,6 +331,7 @@ _snow5g_nca4_msg_len       equ    _MB_MGR_SNOW5G_OOO_size + _nca4_msg_len
 _snow5g_nca4_bytes_processed equ  _MB_MGR_SNOW5G_OOO_size + _nca4_bytes_processed
 _snow5g_nca4_digest        equ    _MB_MGR_SNOW5G_OOO_size + _nca4_digest
 _snow5g_nca4_phase         equ    _MB_MGR_SNOW5G_OOO_size + _nca4_phase
+_snow5g_nca4_hkp           equ    _MB_MGR_SNOW5G_OOO_size + _nca4_hkp
 _snow5g_nca4_road_block    equ    _MB_MGR_SNOW5G_OOO_size + _nca4_road_block
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
