@@ -397,12 +397,15 @@ done:
 #define NCA4_INIT_OVERLAP_ROUNDS 15
 #define NCA4_CARRY_MIN_BYTES     (NCA4_INIT_OVERLAP_ROUNDS * 16)
 #define NCA4_BLOCK_BYTES         16
+/* NCA4_JOINT_MIN_BYTES in the asm: shorter lanes do not build the 8-power key table */
+#define NCA4_JOINT_MIN_BYTES 128
 
 /** Role of a vector in a carried-lane schedule; sched_role_len has one row per role. */
 enum sched_role {
-        SCHED_LONG,  /**< msg_len >= NCA4_CARRY_MIN_BYTES: survives and is carried */
-        SCHED_TINY,  /**< less than one block: retires in the call that pairs it */
-        SCHED_SHORT, /**< fresh job initialised while the carried lane ciphers */
+        SCHED_LONG,        /**< msg_len >= NCA4_CARRY_MIN_BYTES: survives and is carried */
+        SCHED_TINY,        /**< less than one block: retires in the call that pairs it */
+        SCHED_SHORT,       /**< fresh job initialised while the carried lane ciphers */
+        SCHED_SHORT_KEYED, /**< as SCHED_SHORT, long enough to build the key table */
 };
 
 /** Message length range, in bytes, a vector must have for a role. */
@@ -413,6 +416,7 @@ static const struct {
         [SCHED_LONG] = { NCA4_CARRY_MIN_BYTES, SIZE_MAX },
         [SCHED_TINY] = { 1, NCA4_BLOCK_BYTES - 1 },
         [SCHED_SHORT] = { 1, NCA4_CARRY_MIN_BYTES - 1 },
+        [SCHED_SHORT_KEYED] = { NCA4_JOINT_MIN_BYTES, NCA4_CARRY_MIN_BYTES - 1 },
 };
 
 #define SCHED_MAX_SLOTS 8
@@ -423,7 +427,7 @@ static const struct {
  * Each slot takes the first vector in table order whose message length fits the
  * role and that no earlier slot took; if the table has none left, an already
  * taken one is reused. With @p finish_in_submit set, the SCHED_LONG vector must
- * also be shorter than NCA4_CARRY_MIN_BYTES per SCHED_SHORT slot, so that the
+ * also be shorter than NCA4_CARRY_MIN_BYTES per short slot, so that the
  * overlaps wear it down below the carry threshold and it finishes inside a submit.
  *
  * @param [in]  vectors           KAT vectors, terminated by an entry without msg
@@ -443,7 +447,7 @@ select_schedule_vectors(const struct aead_test *vectors, const enum sched_role *
         size_t n_short = 0;
 
         for (size_t i = 0; i < n; i++)
-                if (roles[i] == SCHED_SHORT)
+                if (roles[i] == SCHED_SHORT || roles[i] == SCHED_SHORT_KEYED)
                         n_short++;
 
         for (size_t i = 0; i < n; i++) {
@@ -575,6 +579,9 @@ done:
  *   - carry in lane 0, fresh jobs in lane 1: long, tiny, short x4
  *   - carry in lane 1, fresh jobs in lane 0: tiny, long, short x4
  *   - carried lane (at least NCA4_CARRY_MIN_BYTES) completed by flush: long, tiny
+ *   - fresh jobs of at least NCA4_JOINT_MIN_BYTES beside the carried lane, so joint
+ *     chunks use key tables built during the overlapped bring-up:
+ *     long, tiny, keyed x3 (fresh in lane 1) and tiny, long, keyed x3 (fresh in lane 0)
  *
  * @param [in] mb_mgr  multi-buffer manager
  * @param [in] ts      test suite context, updated with the results
@@ -589,13 +596,21 @@ test_snow5g_nca4_carry_schedules(IMB_MGR *mb_mgr, struct test_suite_context *ts,
         static const enum sched_role carry_lane1[] = { SCHED_TINY,  SCHED_LONG,  SCHED_SHORT,
                                                        SCHED_SHORT, SCHED_SHORT, SCHED_SHORT };
         static const enum sched_role carry_flush[] = { SCHED_LONG, SCHED_TINY };
+        static const enum sched_role carry_long_fresh0[] = { SCHED_LONG, SCHED_TINY,
+                                                             SCHED_SHORT_KEYED, SCHED_SHORT_KEYED,
+                                                             SCHED_SHORT_KEYED };
+        static const enum sched_role carry_long_fresh1[] = { SCHED_TINY, SCHED_LONG,
+                                                             SCHED_SHORT_KEYED, SCHED_SHORT_KEYED,
+                                                             SCHED_SHORT_KEYED };
         const struct {
                 const enum sched_role *roles;
                 size_t n;
                 int finish_in_submit;
         } sched[] = { { carry_lane0, DIM(carry_lane0), 1 },
                       { carry_lane1, DIM(carry_lane1), 1 },
-                      { carry_flush, DIM(carry_flush), 0 } };
+                      { carry_flush, DIM(carry_flush), 0 },
+                      { carry_long_fresh0, DIM(carry_long_fresh0), 0 },
+                      { carry_long_fresh1, DIM(carry_long_fresh1), 0 } };
         const IMB_CIPHER_DIRECTION dirs[] = { IMB_DIR_ENCRYPT, IMB_DIR_DECRYPT };
 
         if (!quiet_mode)
