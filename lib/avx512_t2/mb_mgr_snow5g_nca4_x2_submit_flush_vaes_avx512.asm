@@ -66,6 +66,10 @@
 %define NCA4_ABSORB_HK1 xmm9    ;; [in] HK^1
 %define NCA4_ABSORB_KK1 xmm8    ;; [in] KK^1
 
+;; Fixed return register of nca4_cipher_lane_x1_vaes_avx512: the zero-padded tail
+;; ciphertext.  Fixed by that function: do not change.
+%define NCA4_X1_TAIL_CT xmm5
+
 ;; Assembly-time check that the accumulator and key registers match the helper contract.
 %macro NCA4_CHECK_ABSORB_REGS 3
 %define %%ACC   %1      ;; [in] xmm: accumulator register passed by the caller
@@ -375,8 +379,10 @@ align_label
 ;
 ;; Single-lane cipher tail round: like NCA4_CIPHER_ROUND_X1 but masked
 ;; load/store for the final partial block using %%MASK_TAIL_K; does not advance %%OFF.
+;; %%CT_OUT, unless 'none', receives the tail ciphertext with the bytes beyond the
+;; tail zeroed (the zero-padded block to hash), so it need not be reloaded from dst.
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-%macro NCA4_CIPHER_ROUND_TAIL_X1 15
+%macro NCA4_CIPHER_ROUND_TAIL_X1 16
 %define %%FSM_R1        %1      ;; [in/out] xmm: FSM R1
 %define %%FSM_R2        %2      ;; [in/out] xmm: FSM R2
 %define %%FSM_R3        %3      ;; [in/out] xmm: FSM R3
@@ -392,6 +398,7 @@ align_label
 %define %%T2            %13     ;; [clobbered] xmm scratch
 %define %%T3            %14     ;; [clobbered] xmm scratch
 %define %%MASK_TAIL_K   %15     ;; [in] k register: tail byte mask
+%define %%CT_OUT        %16     ;; [out] xmm: zero-padded tail ciphertext, or 'none'
 
         ;; Keystream = (%%LFSR_B_HDQ + %%FSM_R1) XOR %%FSM_R2.
         vpaddw          %%T0, %%LFSR_B_HDQ, %%FSM_R1
@@ -401,6 +408,9 @@ align_label
         vmovdqu8        %%T1{%%MASK_TAIL_K}{z}, [%%SRC + %%OFF]
         vpxord          %%T1, %%T0, %%T1
         vmovdqu8        [%%DST + %%OFF]{%%MASK_TAIL_K}, %%T1
+%ifnidn %%CT_OUT, none
+        vmovdqu8        %%CT_OUT{%%MASK_TAIL_K}{z}, %%T1
+%endif
 
         ;; Clock FSM and update LFSR (cipher phase: no keystream feedback)
         SNOW5G_FSM_CLOCK_2 %%FSM_R1, %%FSM_R2, %%FSM_R3, %%LFSR_A_HDQ, %%T0, %%T1
@@ -660,10 +670,10 @@ align_loop
 ;; Encrypt streams the new output into the persisted accumulator; decrypt
 ;; reloads the digest that the lane init persisted in OOO.
 ;; p_state = OOO base.  Uses the cipher helper's fixed GP and SIMD registers.
-;; Additional clobbers: zmm8-9.
+;; Additional clobbers: zmm5, zmm8-9 (NCA4_X1_TAIL_CT carries the encrypt tail ciphertext).
 ;; The byte-absorb helper's fixed register contract also applies.
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-%macro NCA4_RUN_CIPHER_X1 20
+%macro NCA4_RUN_CIPHER_X1 21
 %define %%LANE  %1            ;; [in] immediate: lane index (0 or 1)
 %define %%DIR   %2            ;; [in] ENCRYPT or DECRYPT
 %define %%OFF_GP      %3      ;; [clobbered] gp: byte offset within message
@@ -684,6 +694,11 @@ align_loop
 %define %%FIN3        %18     ;; [clobbered] xmm: POLYVAL finalize scratch
 %define %%FIN4        %19     ;; [clobbered] xmm: POLYVAL finalize scratch
 %define %%FIN5        %20     ;; [clobbered] xmm: POLYVAL finalize scratch
+%define %%TAIL_CT     %21     ;; [out] xmm: zero-padded tail ciphertext (must be NCA4_X1_TAIL_CT)
+
+%ifnidni %%TAIL_CT, NCA4_X1_TAIL_CT
+%error "NCA4_RUN_CIPHER_X1: tail ciphertext register must be NCA4_X1_TAIL_CT"
+%endif
 
         lea     %%FOLD_PTR_GP, [p_state + %%LANE*8]
         lea     %%START_OFF_GP, [p_state + %%LANE*16]
@@ -694,12 +709,28 @@ align_loop
 %ifidn %%DIR, ENCRYPT
         ;; Stream-fold the ciphertext produced THIS call into the persisted acc
         ;; (keeps "acc hashed up to bytes_processed" so finalize needs no rehash).
+        ;; Full blocks go through the helper; a partial tail block is folded from
+        ;; %%TAIL_CT (kept by nca4_cipher_lane_x1, not clobbered by the helper) instead of
+        ;; being reloaded from the masked store that just wrote it.
         mov     %%FOLD_PTR_GP, [p_state + _snow5g_args_out + %%LANE*8]
         add     %%FOLD_PTR_GP, %%START_OFF_GP                ;; &output[start_off]
         mov     %%FOLD_LEN_GP, %%OFF_GP
-        sub     %%FOLD_LEN_GP, %%START_OFF_GP                ;; FOLD_LEN_GP = bytes ciphered (and folded) this call
+        sub     %%FOLD_LEN_GP, %%START_OFF_GP                ;; bytes ciphered this call
+        and     %%FOLD_LEN_GP, -16                           ;; full blocks only
         NCA4_STREAM_ABSORB_LANE %%LANE, %%FOLD_PTR_GP, %%FOLD_LEN_GP, \
                 %%ACC, NCA4_ABSORB_HK1, NCA4_ABSORB_KK1, %%T0
+        mov     %%FOLD_PTR_GP, %%OFF_GP
+        sub     %%FOLD_PTR_GP, %%START_OFF_GP
+        test    DWORD(%%FOLD_PTR_GP), 15                     ;; partial tail block?
+        jz      %%no_tail_fold_ %+ %%LANE
+        vmovdqu64       %%ACC, [p_state + _snow5g_nca4_polyval_acc + %%LANE*16]
+        vmovdqu64       NCA4_ABSORB_HK1, [p_state + _snow5g_nca4_hqp + %%LANE*NCA4_HQP_SIZE]
+        HASHKEY_K_PRECOMPUTE NCA4_ABSORB_KK1, NCA4_ABSORB_HK1, %%T0
+        vpxorq          %%ACC, %%ACC, %%TAIL_CT
+        HASH_MUL2       %%ACC, NCA4_ABSORB_HK1, NCA4_ABSORB_KK1, %%T0, %%T1, %%T2, %%T3
+        vmovdqu64       [p_state + _snow5g_nca4_polyval_acc + %%LANE*16], %%ACC
+align_label
+%%no_tail_fold_ %+ %%LANE:
 %endif
 
 align_label
@@ -804,7 +835,7 @@ align_label
 ;; any), finalise the tag (enc: POLYVAL over output; dec: reload INIT digest),
 ;; copy the tag out.  Bulk already ciphered by the joint kernel.
 ;; Pre: p_state loaded; state saved in OOO; bytes_processed = msg_len - tail.
-;; The byte-absorb helper's register contract also applies.
+;; Encrypt folds the tail ciphertext straight from register %%FIN5 (no helper call).
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 %macro NCA4_FINISH_LANE_X1 31
 %define %%LANE  %1      ;; [in] immediate: 0 or 1
@@ -837,9 +868,8 @@ align_label
 %define %%FIN2        %28     ;; [clobbered] xmm: ABSORB_BYTES/FINALIZE_LANE scratch
 %define %%FIN3        %29     ;; [clobbered] xmm: ABSORB_BYTES/FINALIZE_LANE scratch
 %define %%FIN4        %30     ;; [clobbered] xmm: ABSORB_BYTES/FINALIZE_LANE scratch
-%define %%FIN5        %31     ;; [clobbered] xmm: FINALIZE_LANE len_block scratch
+%define %%FIN5        %31     ;; [clobbered] xmm: FINALIZE_LANE len_block scratch, encrypt tail ciphertext
 
-        NCA4_CHECK_ABSORB_REGS %%ACC, %%HK1, %%KK1
         ;; tail bytes = msg_len - bytes_processed  (0..15)
         mov     %%REM_GP, [p_state + _snow5g_nca4_msg_len + %%LANE*8]
         mov     %%OFF_GP, [p_state + _snow5g_nca4_bytes_processed + %%LANE*8]
@@ -854,7 +884,7 @@ align_label
         bzhi    DWORD(%%MASK_TMP_GP), DWORD(%%MASK_TMP_GP), DWORD(%%REM_GP)
         kmovw   %%MASK_TAIL_K, DWORD(%%MASK_TMP_GP)
         NCA4_CIPHER_ROUND_TAIL_X1 %%FSM_R1, %%FSM_R2, %%FSM_R3, %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, %%SRC_GP, %%DST_GP, %%OFF_GP, \
-                %%T0, %%T1, %%T2, %%T3, %%MASK_TAIL_K
+                %%T0, %%T1, %%T2, %%T3, %%MASK_TAIL_K, %%FIN5
         mov     %%REM_GP, [p_state + _snow5g_nca4_msg_len + %%LANE*8]
         mov     [p_state + _snow5g_nca4_bytes_processed + %%LANE*8], %%REM_GP
 align_label
@@ -862,21 +892,19 @@ align_label
 
 %ifidn %%DIR, ENCRYPT
         ;; All full message blocks were already streamed into the persisted
-        ;; accumulator by the joint loop.  Absorb only the final tail block
-        ;; (zero-padded) then finalise the tag.
+        ;; accumulator by the joint loop.  Fold only the final tail block (the
+        ;; zero-padded ciphertext %%FIN5 kept from the tail round above, nothing to
+        ;; fold when msg_len is a multiple of 16) then finalise the tag.
         vmovdqu64       %%ACC, [p_state + _snow5g_nca4_polyval_acc + %%LANE*16]
+        mov     %%MSG_LEN_GP, [p_state + _snow5g_nca4_msg_len + %%LANE*8]
+        test    DWORD(%%MSG_LEN_GP), 15
+        jz      %%no_tail_hash_ %+ %%LANE
         vmovdqu64       %%HK1, [p_state + _snow5g_nca4_hqp + %%LANE*NCA4_HQP_SIZE]
         HASHKEY_K_PRECOMPUTE %%KK1, %%HK1, %%T0
-        mov     %%FOLD_PTR_GP, [p_state + _snow5g_args_out + %%LANE*8]
-        mov     %%MSG_LEN_GP, [p_state + _snow5g_nca4_msg_len + %%LANE*8]
-        mov     %%REM_GP, %%MSG_LEN_GP
-        and     %%MSG_LEN_GP, 15                 ;; tail bytes (0..15)
-        and     %%REM_GP, -16                ;; byte offset of the tail block
-        add     %%FOLD_PTR_GP, %%REM_GP
-        mov     NCA4_ABSORB_PTR, %%FOLD_PTR_GP
-        mov     NCA4_ABSORB_LEN, %%MSG_LEN_GP
-        ;; absorb helper: ptr=rax, len=rbx, acc=xmm6, HK^1=xmm9, KK^1=xmm8
-        call    nca4_polyval_absorb_bytes_vaes_avx512
+        vpxorq          %%ACC, %%ACC, %%FIN5
+        HASH_MUL2       %%ACC, %%HK1, %%KK1, %%T0, %%T1, %%T2, %%T3
+align_label
+%%no_tail_hash_ %+ %%LANE:
         vmovdqu64       %%T1, [p_state + _snow5g_nca4_hqp + %%LANE*NCA4_HQP_SIZE + 16]
         vmovdqu64       %%T2, [p_state + _snow5g_nca4_hqp + %%LANE*NCA4_HQP_SIZE + 32]
         mov     %%FOLD_PTR_GP, [p_state + _snow5g_nca4_aad_len + %%LANE*8]
@@ -1256,7 +1284,7 @@ align_label
         jae     %%carry_done
         NCA4_RUN_CIPHER_X1 1, %%DIR, \
                 %%COUNTER_GP, %%REM_GP, r11, rdx, %%SRC1_GP, %%HK_PTR_GP, %%MASK_CIPHER_K, \
-                xmm0, xmm1, xmm2, xmm3, xmm6, xmm16, xmm17, xmm18, xmm19, xmm20, xmm21
+                xmm0, xmm1, xmm2, xmm3, xmm6, xmm16, xmm17, xmm18, xmm19, xmm20, xmm21, NCA4_X1_TAIL_CT
         mov     %%COUNTER_GP, [p_state + _snow5g_job_in_lane + 8]
         or      dword [%%COUNTER_GP + _status], IMB_STATUS_COMPLETED
         mov     qword [p_state + _snow5g_job_in_lane + 8], 0
@@ -1287,7 +1315,7 @@ align_label
         jae     %%carry_done
         NCA4_RUN_CIPHER_X1 0, %%DIR, \
                 %%COUNTER_GP, %%REM_GP, r11, rdx, %%SRC1_GP, %%HK_PTR_GP, %%MASK_CIPHER_K, \
-                xmm0, xmm1, xmm2, xmm3, xmm6, xmm16, xmm17, xmm18, xmm19, xmm20, xmm21
+                xmm0, xmm1, xmm2, xmm3, xmm6, xmm16, xmm17, xmm18, xmm19, xmm20, xmm21, NCA4_X1_TAIL_CT
         mov     %%COUNTER_GP, [p_state + _snow5g_job_in_lane + 0]
         or      dword [%%COUNTER_GP + _status], IMB_STATUS_COMPLETED
         mov     qword [p_state + _snow5g_job_in_lane + 0], 0
@@ -1643,6 +1671,8 @@ align_label
 ;; Cipher one lane's remaining bytes and persist its state and byte offset, without hashing.
 ;; r10/r11 select the lane's GP/SIMD OOO fields; rcx/r11 return final/initial offsets.
 ;; Returns state in xmm12-14/xmm24-27; clobbers rax, rdx, r8-r9, xmm0-3, k2.
+;; With a partial tail (rdx != 0 after the full blocks) NCA4_X1_TAIL_CT (xmm5)
+;; returns the tail ciphertext zero-padded to 16 bytes; it is otherwise untouched.
 align_function
 nca4_cipher_lane_x1_vaes_avx512:
         NCA4_STATE_LOAD_X1 r11, 0, xmm12, xmm13, xmm14, xmm24, xmm25, xmm26, xmm27
@@ -1671,7 +1701,7 @@ align_label
         bzhi    DWORD(rax), DWORD(rax), DWORD(rdx)
         kmovw   k2, DWORD(rax)
         NCA4_CIPHER_ROUND_TAIL_X1 xmm12, xmm13, xmm14, xmm24, xmm25, xmm26, xmm27, r8, r9, rcx, \
-                xmm0, xmm1, xmm2, xmm3, k2
+                xmm0, xmm1, xmm2, xmm3, k2, NCA4_X1_TAIL_CT
         add     rcx, rdx
 align_label
 .save:
@@ -2048,7 +2078,7 @@ align_label
 %%lane0_cipher:
         NCA4_RUN_CIPHER_X1 0, %%DIR, \
                 %%LOOP_CNT_GP, %%JOB_GP, %%AAD_LEN_GP, %%TAIL_GP, %%KEY_GP, %%FOLD_LEN_GP, %%MASK_NOFB_K, \
-                %%T0, %%T1, %%T2, %%T3, %%ACC, %%FIN0, %%FIN1, %%FIN2, %%FIN3, %%FIN4, %%FIN5
+                %%T0, %%T1, %%T2, %%T3, %%ACC, %%FIN0, %%FIN1, %%FIN2, %%FIN3, %%FIN4, %%FIN5, NCA4_X1_TAIL_CT
         ;; lane 0 is done, retire it and return its job.
         mov     job_rax, [p_state + _snow5g_job_in_lane]
         or      dword [job_rax + _status], IMB_STATUS_COMPLETED
@@ -2081,7 +2111,7 @@ align_label
 %%lane1_cipher:
         NCA4_RUN_CIPHER_X1 1, %%DIR, \
                 %%LOOP_CNT_GP, %%JOB_GP, %%AAD_LEN_GP, %%TAIL_GP, %%KEY_GP, %%FOLD_LEN_GP, %%MASK_NOFB_K, \
-                %%T0, %%T1, %%T2, %%T3, %%ACC, %%FIN0, %%FIN1, %%FIN2, %%FIN3, %%FIN4, %%FIN5
+                %%T0, %%T1, %%T2, %%T3, %%ACC, %%FIN0, %%FIN1, %%FIN2, %%FIN3, %%FIN4, %%FIN5, NCA4_X1_TAIL_CT
 
         ;; lane 1 is done
         mov     job_rax, [p_state + _snow5g_job_in_lane + 8]
