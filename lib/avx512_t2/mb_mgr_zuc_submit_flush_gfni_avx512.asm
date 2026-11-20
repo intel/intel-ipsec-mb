@@ -333,7 +333,8 @@ align_label
         ;; LFSR uses init feedback, in/out pointers NOT advanced.
         ;; CIPHER64B skips output writes for init-mask lanes, so null/init-phase
         ;; lane pOut (fixed at KS scratch) is never overflowed regardless of min_len.
-        ;; Work + discard lanes: XOR output written, in/out pointers advanced by min_len.
+        ;; Work + discard lanes: XOR output written; in/out pointers advance by
+        ;; min_len rounded up to nearest 64-byte boundary.
         RESERVE_STACK_SPACE 6
         lea             arg1, [state + _zuc_state]
         lea             arg2, [state + _zuc_args_in]

@@ -2139,24 +2139,14 @@ cipher_common:
         vpcmpw k1, ymm1, [rel all_ffs], 0
         vmovdqu16 ymm1{k1}, ymm0 ; YMM1 contain updated lengths
 
-        ; Calculate remaining bytes to encrypt after function call:
-        ; max(length - min length - pad, 0), pad = -min length mod 4, with two
-        ; unsigned saturating subtractions (lengths can be above 32767 and the
-        ; rounded-up min length can exceed 16 bits)
-        vpbroadcastw ymm4, min_length
-        vpsubusw ymm2, ymm1, ymm4
+        ; The shared prefix is the whole 64-byte blocks of the shortest lane.
+        ; The remaining bytes go through tail_block, which runs 16-round blocks
+        ; with per-lane byte counts, so the LFSR never needs reordering.
         mov     r12d, DWORD(min_length)
-        neg     r12d
-        and     r12d, 3
-        vpbroadcastw ymm4, r12d
-        vpsubusw ymm2, ymm2, ymm4 ; YMM2 contain final lengths
-        vmovdqa [lengths], ymm2 ; Update in memory the final updated lengths
-
-        ; Calculate number of bytes to encrypt after round of 64 bytes (up to 63 bytes),
-        ; for each lane, and store it in stack to be used in the last round
-        vpsubw  ymm1, ymm2 ; Bytes to encrypt in all lanes
-        vpandq  ymm1, [rel all_3fs] ; Number of final bytes (up to 63 bytes) for each lane
-        vmovdqa [rsp + LANE_OFFSET], ymm1
+        and     r12d, 0xffc0
+        vpbroadcastw ymm0, r12d
+        vpsubw  ymm1, ymm1, ymm0
+        vmovdqa [lengths], ymm1 ; lengths after the prefix (none below 0)
 
         ; Load state pointer in RAX
         mov     rax, pState
@@ -2187,82 +2177,7 @@ loop:
 
 align_label
 exit_loop:
-
-        mov     r15, min_length
-        add     r15, 3
-        shr     r15, 2 ;; numbers of rounds left (round up length to nearest multiple of 4B)
-        jz      _no_final_rounds
-
-        vmovdqa64 zmm0, [rel mask31]
-
-        CIPHER64B r15, k2, k3, buf_idx, 1, zmm0, zmm10, zmm11, zmm12, zmm13, zmm14, zmm15, rax, r14, r13 ; r15 not modified
-        cmp     r15, 8
-        je      _num_final_rounds_is_8
-        jl      _final_rounds_is_1_7
-
-        ; Final blocks 9-16
-        cmp     r15, 12
-        je      _num_final_rounds_is_12
-        jl      _final_rounds_is_9_11
-
-        ; Final blocks 13-16
-        cmp     r15, 16
-        je      _num_final_rounds_is_16
-        cmp     r15, 15
-        je      _num_final_rounds_is_15
-        cmp     r15, 14
-        je      _num_final_rounds_is_14
-        cmp     r15, 13
-        je      _num_final_rounds_is_13
-
-align_label
-_final_rounds_is_9_11:
-        cmp     r15, 11
-        je      _num_final_rounds_is_11
-        cmp     r15, 10
-        je      _num_final_rounds_is_10
-        cmp     r15, 9
-        je      _num_final_rounds_is_9
-
-align_label
-_final_rounds_is_1_7:
-        cmp     r15, 4
-        je      _num_final_rounds_is_4
-        jl      _final_rounds_is_1_3
-
-        ; Final blocks 5-7
-        cmp     r15, 7
-        je      _num_final_rounds_is_7
-        cmp     r15, 6
-        je      _num_final_rounds_is_6
-        cmp     r15, 5
-        je      _num_final_rounds_is_5
-
-align_label
-_final_rounds_is_1_3:
-        cmp     r15, 3
-        je      _num_final_rounds_is_3
-        cmp     r15, 2
-        je      _num_final_rounds_is_2
-
-        jmp     _num_final_rounds_is_1
-
-        ; Perform encryption of last bytes (<= 64 bytes) and reorder LFSR registers
-        ; if needed (if not all 16 rounds of 4 bytes are done)
-%assign I 1
-%rep 16
-APPEND(_num_final_rounds_is_,I):
-        REORDER_LFSR rax, I, k3
-        add     buf_idx, min_length
-        jmp     _no_final_rounds
-%assign I (I + 1)
-%endrep
-
-align_label
-_no_final_rounds:
         ;; update in/out pointers
-        add             buf_idx, 3
-        and             buf_idx, 0xfffffffffffffffc
         vpbroadcastq    zmm0, buf_idx
         vpaddq          zmm1, zmm0, [pIn]
         vpaddq          zmm2, zmm0, [pIn + 64]
@@ -2273,8 +2188,13 @@ _no_final_rounds:
         vmovdqa64       [pOut], zmm1
         vmovdqa64       [pOut + 64], zmm2
 
+        ;; NCA6 completes all tails. Otherwise, if the shortest lane has 1-63
+        ;; bytes left, run one tail block: lanes with up to 64 bytes left
+        ;; complete, all other lanes advance by 64 bytes.
         cmp     dword [rsp + COMPLETE_OFFSET], 0
         jne     cipher_complete_tails
+        or      min_length, min_length
+        jnz     cipher_complete_tails
 
 align_label
 cipher_cleanup:
@@ -2301,7 +2221,9 @@ cipher_cleanup:
 ;; 64 bytes per active lane; finished lanes have zero byte masks and frozen state.
 ;; Always generate 16 rounds so surviving lanes need no LFSR reordering.
 ;; Tails may span many blocks: they are the bytes beyond the common prefix.
-;; This completes the batch synchronously; finished lanes are not refilled here.
+;; NCA6 (COMPLETE_OFFSET != 0) completes the batch synchronously; finished lanes
+;; are not refilled here. Otherwise a single iteration runs, for the last 1-63
+;; bytes of the shortest lane.
 ;;
 align_label
 cipher_complete_tails:
@@ -2347,7 +2269,9 @@ tail_block:
         vmovdqa64 [pOut], zmm3
         vpaddq zmm3, zmm2, [pOut + 64]
         vmovdqa64 [pOut + 64], zmm3
-        jmp     tail_block
+        cmp     dword [rsp + COMPLETE_OFFSET], 0
+        jne     tail_block
+        jmp     cipher_cleanup
 
 ; A single residual lane is faster with the single-packet keystream helpers.
 align_label
@@ -2501,23 +2425,26 @@ CIPHER_INIT_16:
         vpcmpw k1, ymm1, [rel all_ffs], 0
         vmovdqu16 ymm1{k1}, ymm0 ; YMM1 contain updated lengths
 
+        ; All lanes advance by min length rounded up to whole 64-byte blocks, so
+        ; the LFSR never needs reordering. Lanes with fewer bytes left complete in
+        ; the last block (their extra keystream is discarded).
         ; Calculate remaining bytes to encrypt after function call:
-        ; max(length - min length - pad, 0), pad = -min length mod 4, with two
+        ; max(length - min length - pad, 0), pad = -min length mod 64, with two
         ; unsigned saturating subtractions (lengths can be above 32767 and the
         ; rounded-up min length can exceed 16 bits)
         vpbroadcastw ymm4, min_length
         vpsubusw ymm2, ymm1, ymm4
         mov     r12d, DWORD(min_length)
         neg     r12d
-        and     r12d, 3
+        and     r12d, 63
         vpbroadcastw ymm4, r12d
         vpsubusw ymm2, ymm2, ymm4 ; YMM2 contain final lengths
         vmovdqa [lengths], ymm2 ; Update in memory the final updated lengths
 
-        ; Calculate number of bytes to encrypt after round of 64 bytes (up to 63 bytes),
-        ; for each lane, and store it in stack to be used in the last round
+        ; Calculate number of bytes to encrypt in the last block (0 means 64),
+        ; for each lane, and store it in stack to be used in the last block
         vpsubw  ymm1, ymm2 ; Bytes to encrypt in all lanes
-        vpandq  ymm1, [rel all_3fs] ; Number of final bytes (up to 63 bytes) for each lane
+        vpandq  ymm1, [rel all_3fs] ; Number of final bytes for each lane
         vmovdqa [rsp + LANE_OFFSET], ymm1
 
         ; Load state pointer in RAX
@@ -2549,82 +2476,19 @@ ci_loop:
 
 align_label
 ci_exit_loop:
-
-        mov     r15, min_length
-        add     r15, 3
-        shr     r15, 2 ;; numbers of rounds left (round up length to nearest multiple of 4B)
+        ;; Last block (1-63 bytes left in the shortest lane): 16 rounds, with
+        ;; byte masks from the per-lane lengths in LANE_OFFSET
+        or      min_length, min_length
         jz      ci_no_final_rounds
 
         vmovdqa64 zmm0, [rel mask31]
 
-        CIPHER64B r15, k2, k3, buf_idx, 1, zmm0, zmm10, zmm11, zmm12, zmm13, zmm14, zmm15, rax, r14, r13, k4
-        cmp     r15, 8
-        je      ci_num_final_rounds_is_8
-        jl      ci_final_rounds_is_1_7
-
-        ; Final blocks 9-16
-        cmp     r15, 12
-        je      ci_num_final_rounds_is_12
-        jl      ci_final_rounds_is_9_11
-
-        ; Final blocks 13-16
-        cmp     r15, 16
-        je      ci_num_final_rounds_is_16
-        cmp     r15, 15
-        je      ci_num_final_rounds_is_15
-        cmp     r15, 14
-        je      ci_num_final_rounds_is_14
-        cmp     r15, 13
-        je      ci_num_final_rounds_is_13
-
-align_label
-ci_final_rounds_is_9_11:
-        cmp     r15, 11
-        je      ci_num_final_rounds_is_11
-        cmp     r15, 10
-        je      ci_num_final_rounds_is_10
-        cmp     r15, 9
-        je      ci_num_final_rounds_is_9
-
-align_label
-ci_final_rounds_is_1_7:
-        cmp     r15, 4
-        je      ci_num_final_rounds_is_4
-        jl      ci_final_rounds_is_1_3
-
-        ; Final blocks 5-7
-        cmp     r15, 7
-        je      ci_num_final_rounds_is_7
-        cmp     r15, 6
-        je      ci_num_final_rounds_is_6
-        cmp     r15, 5
-        je      ci_num_final_rounds_is_5
-
-align_label
-ci_final_rounds_is_1_3:
-        cmp     r15, 3
-        je      ci_num_final_rounds_is_3
-        cmp     r15, 2
-        je      ci_num_final_rounds_is_2
-
-        jmp     ci_num_final_rounds_is_1
-
-        ; Perform encryption of last bytes (<= 64 bytes) and reorder LFSR registers
-        ; if needed (if not all 16 rounds of 4 bytes are done)
-%assign I 1
-%rep 16
-ci_num_final_rounds_is_ %+ I:
-        REORDER_LFSR rax, I, k3
-        add     buf_idx, min_length
-        jmp     ci_no_final_rounds
-%assign I (I + 1)
-%endrep
+        CIPHER64B 16, k2, k3, buf_idx, 1, zmm0, zmm10, zmm11, zmm12, zmm13, zmm14, zmm15, rax, r14, r15, k4
+        add     buf_idx, 64
 
 align_label
 ci_no_final_rounds:
         ;; update in/out pointers only for work lanes (not init lanes)
-        add             buf_idx, 3
-        and             buf_idx, 0xfffffffffffffffc
         knotw           k5, k4          ; k5 = work lane mask (inverted init mask)
         kmovb           k6, k5          ; bits 0-7 for low 8 lanes' pointers
         kshiftrw        k7, k5, 8       ; bits 8-15 shifted to 0-7 for high 8 lanes

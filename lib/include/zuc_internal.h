@@ -818,10 +818,12 @@ asm_ZucCipher_8_gfni_avx2(ZucState8_t *pState, const uint64_t *pIn[8], uint64_t 
  *
  * @description
  *      Definition of the external function that implements the working
- *      stage of the ZUC algorithm. The function will generate a multiple of
- *      4 bytes of keystream for sixteen packets in parallel and will XOR this
- *      keystream with the input text, producing output of up to the minimum
- *      length of all bytes, rounded up to the nearest multiple of 4 bytes.
+ *      stage of the ZUC algorithm. The function generates keystream for
+ *      sixteen packets in parallel and XORs it with the input text. The
+ *      function processes the minimum lane length rounded up to the nearest
+ *      64-byte boundary. Lanes with lengths up to this amount finish
+ *      in this call; longer lanes have their remaining bytes processed
+ *      in later passes.
  *      "lengths" array is updated after the function call, with the remaining
  *      bytes to encrypt.
  *
@@ -830,7 +832,8 @@ asm_ZucCipher_8_gfni_avx2(ZucState8_t *pState, const uint64_t *pIn[8], uint64_t 
  * @param[in] pIn                   Array of pointers to 16 input buffers.
  * @param[out] pOut                 Array of pointers to 16 output buffers.
  * @param[in/out] lengths           Remaining length of buffers to encrypt
- * @param[in] minLength             Common length for all buffers to encrypt
+ * @param[in] minLength             Minimum lane length; surviving lanes advance
+ *                                  by this length rounded up to nearest 64-byte boundary
  *
  * @pre
  *      A successful call to @ref asm_ZucInitialization_16 to initialize the ZUC
