@@ -32,9 +32,6 @@
 %define APPEND(a,b) a %+ b
 %define APPEND3(a,b,c) a %+ b %+ c
 
-extern asm_ZucGenKeystream64B_avx
-extern asm_ZucGenKeystream_avx
-
 mksection .rodata
 default rel
 
@@ -167,6 +164,11 @@ align 64
 all_3fs:
 dw      0x003f, 0x003f, 0x003f, 0x003f, 0x003f, 0x003f, 0x003f, 0x003f
 dw      0x003f, 0x003f, 0x003f, 0x003f, 0x003f, 0x003f, 0x003f, 0x003f
+
+align 32
+all_ffc0s:
+dw      0xffc0, 0xffc0, 0xffc0, 0xffc0, 0xffc0, 0xffc0, 0xffc0, 0xffc0
+dw      0xffc0, 0xffc0, 0xffc0, 0xffc0, 0xffc0, 0xffc0, 0xffc0, 0xffc0
 
 byte64_len_to_mask_table:
         dq      0xffffffffffffffff, 0x0000000000000001
@@ -2142,9 +2144,7 @@ cipher_common:
         ; The shared prefix is the whole 64-byte blocks of the shortest lane.
         ; The remaining bytes go through tail_block, which runs 16-round blocks
         ; with per-lane byte counts, so the LFSR never needs reordering.
-        mov     r12d, DWORD(min_length)
-        and     r12d, 0xffc0
-        vpbroadcastw ymm0, r12d
+        vpand   ymm0, ymm0, [rel all_ffc0s]
         vpsubw  ymm1, ymm1, ymm0
         vmovdqa [lengths], ymm1 ; lengths after the prefix (none below 0)
 
@@ -2218,7 +2218,10 @@ cipher_cleanup:
 
 ;;
 ;; Keep residual packets in their original lanes. Each iteration consumes up to
-;; 64 bytes per active lane; finished lanes have zero byte masks and frozen state.
+;; 64 bytes per active lane; finished lanes have zero byte masks. The state of all
+;; 16 lanes is updated (finished lanes' state is not used again), so each round's
+;; LFSR row store can forward to the next round's load: a store with a partial
+;; lane mask cannot forward, which stalls every round of a partially filled block.
 ;; Always generate 16 rounds so surviving lanes need no LFSR reordering.
 ;; Tails may span many blocks: they are the bytes beyond the common prefix.
 ;; NCA6 (COMPLETE_OFFSET != 0) completes the batch synchronously; finished lanes
@@ -2229,26 +2232,20 @@ align_label
 cipher_complete_tails:
 align_loop
 tail_block:
-        ; k3 selects state updates only for lanes with bytes remaining.
+        ; k4 = lanes with bytes remaining. k3 keeps all 16 lanes (set on entry), so
+        ; the state of every lane is updated (see above).
         vmovdqa ymm1, [lengths]
         vpxorq  ymm0, ymm0
-        vpcmpuw k3, ymm1, ymm0, 4
-        kortestw k3, k3
+        vpcmpuw k4, ymm1, ymm0, 4
+        kortestw k4, k4
         jz      cipher_cleanup
-        ; A nonzero mask with just one bit set selects the single-packet fallback.
-        kmovw   r12d, k3
-        lea     r13d, [r12d - 1]
-        test    r13d, r12d
-        jz      tail_single_lane
         ; Literal byte counts 0-64 give finished lanes zero-access masks.
         mov     r12d, 64
         vpbroadcastw ymm0, r12d
         vpminuw ymm2, ymm1, ymm0
         vmovdqa [rsp + LANE_OFFSET], ymm2
 
-        mov     r12d, 0xAAAAAAAA
-        kmovd   k1, r12d
-        mov     rax, pState
+        ; k1 (0xAAAAAAAA) and rax (state pointer) keep their values from entry
         xor     buf_idx, buf_idx
         vmovdqa64 zmm0, [rel mask31]
         CIPHER64B 16, k2, k3, buf_idx, 2, zmm0, zmm10, zmm11, zmm12, zmm13, zmm14, zmm15, rax, r14, r15
@@ -2271,94 +2268,6 @@ tail_block:
         vmovdqa64 [pOut + 64], zmm3
         cmp     dword [rsp + COMPLETE_OFFSET], 0
         jne     tail_block
-        jmp     cipher_cleanup
-
-; A single residual lane is faster with the single-packet keystream helpers.
-align_label
-tail_single_lane:
-; Reuse the 1024-byte keystream scratch; SIMD processing will not resume.
-; Bytes 0-31 provide Windows call shadow space; padding keeps buffers 64-byte aligned.
-%define TAIL_STATE  (KEYSTR_OFFSET + 64)  ; Bytes 64-191: 72-byte ZUC state plus padding
-%define TAIL_KS     (KEYSTR_OFFSET + 192) ; Bytes 192-255: 64-byte keystream
-%define TAIL_IN     (KEYSTR_OFFSET + 256) ; Bytes 256-263: input pointer
-%define TAIL_OUT    (KEYSTR_OFFSET + 264) ; Bytes 264-271: output pointer
-%define TAIL_LEN    (KEYSTR_OFFSET + 272) ; Bytes 272-279: remaining length
-
-        bsf     ebx, r12d
-        mov     r12, pState
-        mov     r13, pIn
-        mov     r14, pOut
-        mov     r15, lengths
-        movzx   eax, word [r15 + rbx*2]
-        mov     [rsp + TAIL_LEN], rax
-        mov     rax, [r13 + rbx*8]
-        mov     [rsp + TAIL_IN], rax
-        mov     rax, [r14 + rbx*8]
-        mov     [rsp + TAIL_OUT], rax
-        vpxorq  zmm0, zmm0
-        vmovdqa64 [rsp + TAIL_STATE], zmm0
-        vmovdqa64 [rsp + TAIL_STATE + 64], zmm0
-        vmovdqa64 [rsp + TAIL_KS], zmm0
-        ; Gather S0-S15 and R1/R2 from 16-lane fields into contiguous packet state.
-%assign I 0
-%rep 18
-        mov     eax, [r12 + rbx*4 + I*64]
-        mov     [rsp + TAIL_STATE + I*4], eax
-%assign I (I + 1)
-%endrep
-
-align_loop
-tail_single_block:
-        ; The last surviving packet can still have multiple full blocks remaining.
-        lea     arg1, [rsp + TAIL_KS]
-        lea     arg2, [rsp + TAIL_STATE]
-        cmp     qword [rsp + TAIL_LEN], 64
-        jb      tail_single_partial
-        call    asm_ZucGenKeystream64B_avx
-        jmp     tail_single_xor
-
-align_label
-tail_single_partial:
-        ; ZUC generates 4-byte words; masked XOR below uses only requested bytes.
-        mov     arg3, [rsp + TAIL_LEN]
-        add     arg3, 3
-        shr     arg3, 2
-        call    asm_ZucGenKeystream_avx
-
-align_label
-tail_single_xor:
-        ; One mask bit per byte: BZHI keeps min(remaining, 64) low bits set.
-        mov     ecx, 64
-        cmp     [rsp + TAIL_LEN], rcx
-        cmovb   rcx, [rsp + TAIL_LEN]
-        mov     rax, -1
-        bzhi    rax, rax, rcx
-        kmovq   k1, rax
-        mov     rax, [rsp + TAIL_IN]
-        mov     rdx, [rsp + TAIL_OUT]
-        vmovdqa64 zmm0, [rsp + TAIL_KS]
-        vpshufb zmm0, [rel swap_mask]
-        vmovdqu8 zmm1{k1}{z}, [rax]
-        vpxorq  zmm0, zmm1
-        vmovdqu8 [rdx]{k1}, zmm0
-        add     [rsp + TAIL_IN], rcx
-        add     [rsp + TAIL_OUT], rcx
-        sub     [rsp + TAIL_LEN], rcx
-        jnz     tail_single_block
-
-        ; Publish completion and pointers; completed lane state is no longer needed.
-        mov     word [r15 + rbx*2], 0
-        mov     rax, [rsp + TAIL_IN]
-        mov     [r13 + rbx*8], rax
-        mov     rax, [rsp + TAIL_OUT]
-        mov     [r14 + rbx*8], rax
-%ifdef SAFE_DATA
-        vpxorq  zmm1, zmm1
-        vpxorq  zmm2, zmm2
-        vpxorq  zmm3, zmm3
-        vpxorq  zmm4, zmm4
-%endif
-        ; Shared SAFE_DATA cleanup wipes the entire reused keystream scratch.
         jmp     cipher_cleanup
 
 ;;
