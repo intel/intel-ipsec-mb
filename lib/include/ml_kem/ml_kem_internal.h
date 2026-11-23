@@ -85,6 +85,12 @@ typedef uint32_t(ML_KEM_REJ_UNIFORM_FN)(uint16_t *out, const uint32_t capacity, 
 /* Expand the public matrix from key->rho: returns 1 on success, 0 on error */
 typedef int(ML_KEM_MATRIX_EXPAND_FN)(const IMB_ML_KEM *self, struct evp_md_ctx_st *mdctx,
                                      struct ossl_ml_kem_key_st *key);
+/*
+ * Hash the encoded public key ek (ek_len bytes) into key->pkhash and expand
+ * the public matrix from key->rho: returns 1 on success, 0 on error
+ */
+typedef int(ML_KEM_PUBKEY_EXPAND_FN)(const IMB_ML_KEM *self, const uint8_t *ek, size_t ek_len,
+                                     struct ossl_ml_kem_key_st *key);
 /* out (+)= sum_j lhs[j * lhs_stride] (*) rhs[j], j = 0..count-1 (NTT domain) */
 typedef void(ML_KEM_POLY_NTT_DOT_FN)(struct ossl_ml_kem_scalar_st *out,
                                      const struct ossl_ml_kem_scalar_st *lhs, size_t lhs_stride,
@@ -147,6 +153,8 @@ struct IMB_ML_KEM {
         ML_KEM_POLY_DECODE12_FN *poly_decode12;
         ML_KEM_REJ_UNIFORM_FN *rej_uniform_block;
         ML_KEM_MATRIX_EXPAND_FN *matrix_expand;
+        /* Fused H(ek) and matrix expansion, NULL to run hash_h() then matrix_expand() */
+        ML_KEM_PUBKEY_EXPAND_FN *pubkey_expand;
         ML_KEM_GENCBD_FN *gencbd;
         /* Single-buffer SHA3/SHAKE implementation of the digest contexts */
         const struct prov_sha3_meth_st *sha3_meth;

@@ -591,6 +591,7 @@ void
 ossl_ml_kem_sample_init_base(IMB_ML_KEM *self)
 {
         self->matrix_expand = matrix_expand_base;
+        self->pubkey_expand = NULL;
         self->gencbd = gencbd_base;
 }
 
@@ -1534,6 +1535,7 @@ static int
 parse_pubkey(const IMB_ML_KEM *self, const uint8_t *in, EVP_MD_CTX *mdctx, ML_KEM_KEY *key)
 {
         const ML_KEM_VINFO *vinfo = key->vinfo;
+        int ok;
 
         /* Decode and check |t| */
         if (!vector_decode_12(self, key->t, in, vinfo->rank)) {
@@ -1547,8 +1549,12 @@ parse_pubkey(const IMB_ML_KEM *self, const uint8_t *in, EVP_MD_CTX *mdctx, ML_KE
          * Pre-compute the public key hash, needed for both encap and decap.
          * Also pre-compute the matrix expansion, stored with the public key.
          */
-        if (!hash_h(key->pkhash, in, vinfo->pubkey_bytes, mdctx, key) ||
-            !self->matrix_expand(self, mdctx, key)) {
+        if (self->pubkey_expand != NULL)
+                ok = self->pubkey_expand(self, in, vinfo->pubkey_bytes, key);
+        else
+                ok = hash_h(key->pkhash, in, vinfo->pubkey_bytes, mdctx, key) &&
+                     self->matrix_expand(self, mdctx, key);
+        if (!ok) {
                 ERR_raise_data(ERR_LIB_CRYPTO, ERR_R_INTERNAL_ERROR,
                                "internal error while parsing %s public key", vinfo->algorithm_name);
                 return 0;

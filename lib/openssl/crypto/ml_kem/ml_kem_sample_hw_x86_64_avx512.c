@@ -24,6 +24,10 @@
 /* x4 SHAKE-256 one-shot API */
 #define ML_KEM_SHA3_SHAKE256_X4 ossl_sha3_shake256_x4_avx512vl
 
+/* x4 Keccak-f[1600] permutation, enables the fused H(ek) and matrix expansion */
+#define ML_KEM_KECCAK_X4_PERMUTE SHA3_keccak_x4_permute_avx512vl
+#define ML_KEM_PUBKEY_EXPAND     pubkey_expand_x4_avx512
+
 /* Internal helper name (static, unique within this TU) */
 #define ML_KEM_SAMPLE_NTT_X4 sample_ntt_x4_avx512
 

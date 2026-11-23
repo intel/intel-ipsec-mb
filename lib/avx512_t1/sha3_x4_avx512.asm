@@ -348,6 +348,32 @@ align_loop
         ret
 
 ;; SHAKE x4 functions for one rate
+;; void SHA3_keccak_x4_permute_avx512vl(uint64_t *state)
+;;
+;; Applies Keccak-f[1600] to each of the four interleaved states in place.
+;; Lets the caller drive lanes with different rates, paddings and lengths.
+align_function
+MKGLOBAL(SHA3_keccak_x4_permute_avx512vl,function,internal)
+SHA3_keccak_x4_permute_avx512vl:
+        endbranch64
+%ifndef LINUX
+        WIN_SYSV_STUB keccak_x4_permute_sysv, 1
+%endif
+;; System V body, also called by the Windows entry stub
+keccak_x4_permute_sysv:
+        push    r13
+        push    r14
+
+        call    keccak_1600_load_state_x4
+        call    keccak1600_block_64bit
+        call    keccak_1600_save_state_x4
+
+        clear_all_zmms_asm
+
+        pop     r14
+        pop     r13
+        ret
+
 %macro SHAKE_X4_FUNCS 2
 %define %%BITS  %1      ; [in] SHAKE variant (128 or 256)
 %define %%RATE  %2      ; [in] rate in bytes

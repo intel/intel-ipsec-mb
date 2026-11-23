@@ -114,6 +114,14 @@ typedef struct {
         unsigned finalized; /* Has finalize been called? 0=no, 1=yes */
 } KECCAK1600_X4_CTX;
 
+/*
+ * Keccak-f[1600] of the four interleaved states A[w*4+lane] (w=0..24), in
+ * place (AVX-512VL). Absorb, padding and extraction are left to the caller,
+ * so each lane may run a different SHA3/SHAKE function.
+ */
+void
+SHA3_keccak_x4_permute_avx512vl(uint64_t *A);
+
 /* SHAKE-128 x4 incremental API */
 void
 ossl_sha3_shake128_x4_inc_init_avx512vl(KECCAK1600_X4_CTX *ctx);
