@@ -2534,7 +2534,7 @@ submit_reset_check_job(struct IMB_MGR *mb_mgr, IMB_CIPHER_MODE cipher, IMB_CIPHE
                 printf("cipher = %d\n", cipher);
                 printf("imb errno = %d (%s)\n", imb_get_errno(mb_mgr),
                        imb_get_strerror(imb_get_errno(mb_mgr)));
-                exit(0);
+                return 1;
         }
 
         return 0;
