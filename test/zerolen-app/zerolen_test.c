@@ -178,6 +178,9 @@ static int
 check_zerolen_job(const char *name, const char *variant, const IMB_JOB *job, const int zero_len_ok)
 {
         if (zero_len_ok) {
+                /* verify jobs compare against a zeroed expected tag */
+                if (job != NULL && job->status == IMB_STATUS_ERROR && is_verify(job->cipher_mode))
+                        return 0;
                 if (job == NULL || job->status != IMB_STATUS_COMPLETED) {
                         printf("  FAIL: %s%s zero length job not completed by CHECKED API "
                                "(status %d)\n",
@@ -841,6 +844,11 @@ static const struct aead_test_vec aead_tests[] = {
         /* AES-CCM */
         { "AES-CCM-128-ENC", IMB_CIPHER_CCM, IMB_AUTH_AES_CCM, IMB_DIR_ENCRYPT, 16, 13, 8 },
         { "AES-CCM-128-DEC", IMB_CIPHER_CCM, IMB_AUTH_AES_CCM, IMB_DIR_DECRYPT, 16, 13, 8 },
+        /* tag verification */
+        { "AES-GCM-128-DEC-VERIFY", IMB_CIPHER_GCM_VERIFY, IMB_AUTH_AES_GMAC, IMB_DIR_DECRYPT, 16,
+          12, 16 },
+        { "AES-GCM-256-DEC-VERIFY", IMB_CIPHER_GCM_VERIFY, IMB_AUTH_AES_GMAC, IMB_DIR_DECRYPT, 32,
+          12, 16 },
         /* CHACHA20-POLY1305 */
         { "CHACHA20-POLY-ENC", IMB_CIPHER_CHACHA20_POLY1305, IMB_AUTH_CHACHA20_POLY1305,
           IMB_DIR_ENCRYPT, 32, 12, 16 },

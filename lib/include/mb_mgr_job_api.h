@@ -27,6 +27,7 @@
 #include "mb_mgr.h"
 #include "include/error.h"
 #include "include/job_api_ct.h"
+#include "include/job_api_verify.h"
 #include "include/job_api_gcm.h"
 #include "include/job_api_kasumi.h"
 #include "include/job_api_sha3.h"
@@ -134,6 +135,41 @@ SUBMIT_JOB_AES_ECB_256_DEC(IMB_JOB *job)
 /* ========================================================================= */
 /* AES-GCM */
 /* ========================================================================= */
+/**
+ * @brief AES-GCM decrypt with authentication tag verification
+ *
+ * The expected tag at auth_tag_input is compared against the computed tag
+ * and it is not overwritten.
+ *
+ * @param [in]     state  pointer to multi-buffer manager
+ * @param [in,out] job    pointer to job
+ * @param [in]     key_sz key size in bytes
+ *
+ * @return pointer to completed job
+ */
+static IMB_JOB *
+submit_job_aes_gcm_dec_verify(IMB_MGR *state, IMB_JOB *job, const uint64_t key_sz)
+{
+        DECLARE_ALIGNED(uint8_t tag[IMB_AES_BLOCK_SIZE], 16) = { 0 };
+        const uint8_t *expected = job->auth_tag_input;
+
+        job->auth_tag_output = tag;
+        if (16 == key_sz)
+                job = AES_GCM_DEC_IV_128(state, job);
+        else if (24 == key_sz)
+                job = AES_GCM_DEC_IV_192(state, job);
+        else
+                job = AES_GCM_DEC_IV_256(state, job);
+        job->auth_tag_input = expected;
+
+        imb_job_tag_verify(state, job, tag, 1);
+#ifdef SAFE_DATA
+        /* on mismatch this is a valid tag for the received cipher text */
+        clear_mem(tag, sizeof(tag));
+#endif
+        return job;
+}
+
 __forceinline IMB_JOB *
 SUBMIT_JOB_AES_GCM_DEC(IMB_MGR *state, IMB_JOB *job, const uint64_t key_sz)
 {
@@ -821,6 +857,25 @@ submit_cipher_dec_aes_docsis_256(IMB_MGR *state, IMB_JOB *job)
 #define submit_cipher_dec_aes_gcm_192 AES_GCM_DEC_IV_192
 #define submit_cipher_dec_aes_gcm_256 AES_GCM_DEC_IV_256
 
+/* AES-GCM decrypt with tag verification, used for both directions */
+static IMB_JOB *
+submit_cipher_aes_gcm_verify_128(IMB_MGR *state, IMB_JOB *job)
+{
+        return submit_job_aes_gcm_dec_verify(state, job, IMB_KEY_128_BYTES);
+}
+
+static IMB_JOB *
+submit_cipher_aes_gcm_verify_192(IMB_MGR *state, IMB_JOB *job)
+{
+        return submit_job_aes_gcm_dec_verify(state, job, IMB_KEY_192_BYTES);
+}
+
+static IMB_JOB *
+submit_cipher_aes_gcm_verify_256(IMB_MGR *state, IMB_JOB *job)
+{
+        return submit_job_aes_gcm_dec_verify(state, job, IMB_KEY_256_BYTES);
+}
+
 /* DES */
 static IMB_JOB *
 submit_cipher_dec_des_cbc_64(IMB_MGR *state, IMB_JOB *job)
@@ -1480,12 +1535,12 @@ static const submit_flush_fn_t tab_submit_cipher[] = {
         submit_cipher_dec_null,
         submit_cipher_dec_null,
         submit_cipher_dec_snow5g_nca4,
+        /* [30] AES-GCM VERIFY */
+        submit_cipher_dec_null,
+        submit_cipher_aes_gcm_verify_128,
+        submit_cipher_aes_gcm_verify_192,
+        submit_cipher_aes_gcm_verify_256,
         /* add new cipher decrypt here */
-        /* [30] NULL */
-        NULL,
-        NULL,
-        NULL,
-        NULL,
         /* [31] unused - padding up to ENCRYPT_DECRYPT_GAP */
         NULL,
         NULL,
@@ -1646,12 +1701,12 @@ static const submit_flush_fn_t tab_submit_cipher[] = {
         submit_cipher_enc_null,
         submit_cipher_enc_null,
         submit_cipher_enc_snow5g_nca4,
+        /* [30] AES-GCM VERIFY */
+        submit_cipher_enc_null,
+        submit_cipher_aes_gcm_verify_128,
+        submit_cipher_aes_gcm_verify_192,
+        submit_cipher_aes_gcm_verify_256,
         /* add new cipher encrypt here */
-        /* [30] NULL */
-        NULL,
-        NULL,
-        NULL,
-        NULL,
         /* [31] unused - padding up to ENCRYPT_DECRYPT_GAP */
         NULL,
         NULL,
@@ -2406,12 +2461,12 @@ static const submit_flush_fn_t tab_flush_cipher[] = {
         flush_cipher_dec_null,
         flush_cipher_dec_null,
         flush_cipher_dec_snow5g_nca4,
+        /* [30] AES-GCM VERIFY */
+        flush_cipher_dec_null,
+        flush_cipher_dec_aes_gcm_128,
+        flush_cipher_dec_aes_gcm_192,
+        flush_cipher_dec_aes_gcm_256,
         /* add new cipher decrypt here */
-        /* [30] NULL */
-        NULL,
-        NULL,
-        NULL,
-        NULL,
         /* [31] unused - padding up to ENCRYPT_DECRYPT_GAP */
         NULL,
         NULL,
@@ -2571,12 +2626,12 @@ static const submit_flush_fn_t tab_flush_cipher[] = {
         flush_cipher_enc_null,
         flush_cipher_enc_null,
         flush_cipher_enc_snow5g_nca4,
+        /* [30] AES-GCM VERIFY */
+        flush_cipher_enc_null,
+        flush_cipher_enc_aes_gcm_128,
+        flush_cipher_enc_aes_gcm_192,
+        flush_cipher_enc_aes_gcm_256,
         /* add new cipher encrypt here */
-        /* [30] NULL */
-        NULL,
-        NULL,
-        NULL,
-        NULL,
         /* [31] unused - padding up to ENCRYPT_DECRYPT_GAP */
         NULL,
         NULL,

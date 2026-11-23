@@ -289,6 +289,7 @@ const uint8_t key_sizes[][3] = {
         { 32, 32, 1 },  /* IMB_CIPHER_AES_NCA5 */
         { 32, 32, 1 },  /* IMB_CIPHER_ZUC_NCA6 */
         { 32, 32, 1 },  /* IMB_CIPHER_SNOW5G_NCA4 */
+        { 16, 32, 8 },  /* IMB_CIPHER_GCM_VERIFY */
 };
 
 const size_t num_arch_str_map = DIM(arch_str_map);

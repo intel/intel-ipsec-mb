@@ -763,6 +763,9 @@ run_test(const IMB_ARCH enc_arch, const IMB_ARCH dec_arch, struct params_s *para
                         /* Skip not supported combinations */
                         if (!is_valid_combination(c_mode, hash_alg))
                                 continue;
+                        /* tag verification needs an expected tag, not a computed one */
+                        if (is_verify(c_mode))
+                                continue;
 
                         params->hash_alg = hash_alg;
 

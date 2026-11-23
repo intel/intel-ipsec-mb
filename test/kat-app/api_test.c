@@ -281,6 +281,7 @@ fill_in_job(struct IMB_JOB *job, const IMB_CIPHER_MODE cipher_mode,
                 job->iv_len_in_bytes = UINT64_C(16);
                 break;
         case IMB_CIPHER_GCM:
+        case IMB_CIPHER_GCM_VERIFY:
                 job->hash_alg = IMB_AUTH_AES_GMAC;
                 job->key_len_in_bytes = UINT64_C(16);
                 job->iv_len_in_bytes = UINT64_C(12);
@@ -1148,10 +1149,10 @@ check_aead(IMB_HASH_ALG hash, IMB_CIPHER_MODE cipher)
 
         if (cipher == IMB_CIPHER_CHACHA20_POLY1305 || cipher == IMB_CIPHER_CHACHA20_POLY1305_SGL ||
             cipher == IMB_CIPHER_DOCSIS_SEC_BPI || cipher == IMB_CIPHER_GCM_SGL ||
-            cipher == IMB_CIPHER_GCM || cipher == IMB_CIPHER_CCM ||
-            cipher == IMB_CIPHER_PON_AES_CNTR || cipher == IMB_CIPHER_SM4_GCM ||
-            cipher == IMB_CIPHER_AES_NCA5 || cipher == IMB_CIPHER_ZUC_NCA6 ||
-            cipher == IMB_CIPHER_SNOW5G_NCA4)
+            cipher == IMB_CIPHER_GCM || cipher == IMB_CIPHER_GCM_VERIFY ||
+            cipher == IMB_CIPHER_CCM || cipher == IMB_CIPHER_PON_AES_CNTR ||
+            cipher == IMB_CIPHER_SM4_GCM || cipher == IMB_CIPHER_AES_NCA5 ||
+            cipher == IMB_CIPHER_ZUC_NCA6 || cipher == IMB_CIPHER_SNOW5G_NCA4)
                 return 1;
         return 0;
 }

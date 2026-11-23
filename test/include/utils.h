@@ -109,6 +109,33 @@ set_gcm_job_keys(struct IMB_JOB *job, const void *key, const IMB_CIPHER_DIRECTIO
         job->dec_keys = (cipher_dir == IMB_DIR_ENCRYPT) ? NULL : key;
 }
 
+/**
+ * @brief Maps a cipher mode with tag verification to its base cipher mode
+ *
+ * @param cipher_mode cipher mode
+ *
+ * @return base cipher mode, or \a cipher_mode if it is not a verify mode
+ */
+static inline IMB_CIPHER_MODE
+cipher_verify_base(const IMB_CIPHER_MODE cipher_mode)
+{
+        return (cipher_mode == IMB_CIPHER_GCM_VERIFY) ? IMB_CIPHER_GCM : cipher_mode;
+}
+
+/**
+ * @brief Checks if a job requests library tag verification
+ *
+ * @param cipher_mode cipher mode
+ *
+ * @retval 1 tag verification requested
+ * @retval 0 otherwise
+ */
+static inline int
+is_verify(const IMB_CIPHER_MODE cipher_mode)
+{
+        return cipher_mode == IMB_CIPHER_GCM_VERIFY;
+}
+
 void *
 test_aligned_alloc(const size_t alignment, const size_t size);
 

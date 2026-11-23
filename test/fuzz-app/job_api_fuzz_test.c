@@ -102,6 +102,7 @@ fill_additional_cipher_data(struct IMB_JOB *job, struct IMB_SGL_IOV *sgl_segs,
                         job->u.CCM.aad_len_in_bytes = buffsize;
                 break;
         case IMB_CIPHER_GCM:
+        case IMB_CIPHER_GCM_VERIFY:
                 if (job->u.GCM.aad != NULL)
                         job->u.GCM.aad = buff;
                 if (job->u.GCM.aad_len_in_bytes > buffsize)

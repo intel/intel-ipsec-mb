@@ -733,6 +733,20 @@ perform_safe_checks(IMB_MGR *mgr, const IMB_ARCH arch, struct safe_check_ctx *ct
         return 0;
 }
 
+/**
+ * @brief Checks if an algorithm supports the decrypt direction only
+ *
+ * @param [in] params algorithm parameters
+ *
+ * @retval 1 AEAD tag verification algorithm
+ * @retval 0 otherwise
+ */
+static int
+is_decrypt_only(const struct params_s *params)
+{
+        return params->cipher_mode == IMB_CIPHER_GCM_VERIFY;
+}
+
 /*
  * @brief Checks job completion status and job order
  *
@@ -744,10 +758,12 @@ static int
 post_job(IMB_MGR *mgr, const IMB_JOB *job, unsigned *num_processed_jobs)
 {
         const unsigned idx = (unsigned) ((uintptr_t) job->user_data);
+        const int errc = imb_get_errno(mgr);
 
-        if (job->status != IMB_STATUS_COMPLETED) {
-                const int errc = imb_get_errno(mgr);
-
+        /* the expected tag is not set, so verify jobs are expected to mismatch */
+        if (job->status != IMB_STATUS_COMPLETED &&
+            !(is_verify(job->cipher_mode) && job->status == IMB_STATUS_ERROR &&
+              (errc == 0 || errc == IMB_ERR_JOB_AUTH_VERIFY_FAILED))) {
                 fprintf(stderr,
                         "failed job, status:%d, "
                         "error code:%d '%s'\n",
@@ -991,13 +1007,18 @@ do_test(const struct test_mgr *mgr, const struct params_s *params, struct data *
          * to be used as an input for the decrypt jobs. This way the plain text
          * pattern is not fed into the library as the message to decrypt.
          */
+        struct params_s enc_params = *params;
+
+        if (is_decrypt_only(params))
+                enc_params.cipher_mode = cipher_verify_base(params->cipher_mode);
+
         for (i = 0; i < num_jobs; i++) {
                 IMB_JOB *job = &job_tab[i];
 
                 nosimd_memcpy(job_ctx_tab[i].src_dst_buf, job_ctx_tab[i].test_buf,
                               job_ctx_tab[i].buf_size);
 
-                if (fill_job(job, params, job_ctx_tab[i].src_dst_buf, job_ctx_tab[i].in_digest,
+                if (fill_job(job, &enc_params, job_ctx_tab[i].src_dst_buf, job_ctx_tab[i].in_digest,
                              data->aad, job_ctx_tab[i].buf_size, data->tag_size, IMB_DIR_ENCRYPT,
                              keys, data->cipher_iv, data->auth_iv, i) < 0)
                         goto exit;
@@ -1130,6 +1151,9 @@ test_cipher_dir(const struct test_mgr *mgr, const struct params_s *params,
 
         /* Skip cipher direction not selected by the user */
         if (cipher_dirs[dir] == 0)
+                return;
+
+        if (dir == IMB_DIR_ENCRYPT && is_decrypt_only(params))
                 return;
 
         for (unsigned n = 0; n < IMB_DIM(num_jobs_tab); n++) {

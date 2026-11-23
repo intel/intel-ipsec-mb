@@ -64,6 +64,11 @@ print_algo_info(const struct params_s *params)
         const struct custom_job_params *job_params;
         size_t i;
 
+        if (params->cipher_mode == IMB_CIPHER_GCM_VERIFY) {
+                printf("AEAD algo = %s-%u ", misc_cipher_mode_to_str(params->cipher_mode),
+                       params->key_size * 8);
+                return;
+        }
         for (i = 0; i < num_aead_algo_str_map; i++) {
                 job_params = &aead_algo_str_map[i].values.job_params;
                 if (job_params->cipher_mode == params->cipher_mode &&
@@ -206,6 +211,7 @@ fill_keys(IMB_MGR *mb_mgr, struct cipher_auth_keys *keys, const uint8_t *ciph_ke
 
                 switch (params->cipher_mode) {
                 case IMB_CIPHER_GCM:
+                case IMB_CIPHER_GCM_VERIFY:
                 case IMB_CIPHER_SM4_GCM:
                         nosimd_memset(gdata_key, pattern_cipher_key, sizeof(keys->gdata_key));
                         break;
@@ -354,6 +360,7 @@ fill_keys(IMB_MGR *mb_mgr, struct cipher_auth_keys *keys, const uint8_t *ciph_ke
 
         switch (params->cipher_mode) {
         case IMB_CIPHER_GCM:
+        case IMB_CIPHER_GCM_VERIFY:
                 switch (params->key_size) {
                 case IMB_KEY_128_BYTES:
                         IMB_AES128_GCM_PRE(mb_mgr, ciph_key, gdata_key);
@@ -752,6 +759,7 @@ fill_job(IMB_JOB *job, const struct params_s *params, uint8_t *buf, uint8_t *dig
                 job->iv_len_in_bytes = 16;
                 break;
         case IMB_CIPHER_GCM:
+        case IMB_CIPHER_GCM_VERIFY:
         case IMB_CIPHER_SM4_GCM:
                 job->enc_keys = gdata_key;
                 job->dec_keys = gdata_key;
@@ -841,8 +849,14 @@ fill_job(IMB_JOB *job, const struct params_s *params, uint8_t *buf, uint8_t *dig
  * Returns 1 if the combination is valid, 0 otherwise.
  */
 int
-is_valid_combination(const IMB_CIPHER_MODE c_mode, const IMB_HASH_ALG hash_alg)
+is_valid_combination(const IMB_CIPHER_MODE cipher, const IMB_HASH_ALG hash_alg)
 {
+        /*
+         * A verify variant has the same valid combinations as its base
+         * algorithm, so map it before the checks below.
+         */
+        const IMB_CIPHER_MODE c_mode = cipher_verify_base(cipher);
+
         /* Skip not supported combinations */
         if ((c_mode == IMB_CIPHER_GCM && hash_alg != IMB_AUTH_AES_GMAC) ||
             (c_mode != IMB_CIPHER_GCM && hash_alg == IMB_AUTH_AES_GMAC))
@@ -972,7 +986,7 @@ generate_imix_job_size(const struct params_s *params, const uint32_t max_size)
 uint32_t
 get_max_aad_size(const struct params_s *params)
 {
-        if (params->cipher_mode == IMB_CIPHER_GCM)
+        if (cipher_verify_base(params->cipher_mode) == IMB_CIPHER_GCM)
                 return MAX_GCM_AAD_SIZE;
 
         if (params->cipher_mode == IMB_CIPHER_CCM)

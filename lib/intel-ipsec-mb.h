@@ -296,7 +296,7 @@ typedef enum {
                                     COMPLETED_AUTH */
         IMB_STATUS_INVALID_ARGS = 4,
         IMB_STATUS_INTERNAL_ERROR,
-        IMB_STATUS_ERROR
+        IMB_STATUS_ERROR /**< also set on authentication tag mismatch */
 } IMB_STATUS;
 
 /**
@@ -436,6 +436,7 @@ typedef enum {
         IMB_CIPHER_AES_NCA5,                              /**< AES256-NCA5 */
         IMB_CIPHER_ZUC_NCA6,                              /**< ZUC256-NCA6 */
         IMB_CIPHER_SNOW5G_NCA4,                           /**< SNOW5G-NCA4 */
+        IMB_CIPHER_GCM_VERIFY,                            /**< AEAD AES-GCM decrypt, verify tag */
         IMB_CIPHER_NUM                                    /**< Number of cipher modes */
 } IMB_CIPHER_MODE;
 
@@ -586,6 +587,19 @@ struct IMB_SGL_IOV {
  * Cipher offset only applies to src pointer, not dst pointer.
  * In case of an in-place operation, dst pointer needs to point
  * at src + cipher_start_src_offset_in_bytes.
+ *
+ * Tag verification is supported in the job API and IMB_SUBMIT_BURST(),
+ * not in the cipher, hash or AEAD burst APIs. AES-GCM decrypt verifies
+ * with cipher_mode IMB_CIPHER_GCM_VERIFY and hash_alg IMB_AUTH_AES_GMAC.
+ * auth_tag_input holds the expected tag of auth_tag_input_len_in_bytes
+ * length. On match, status is IMB_STATUS_COMPLETED. On mismatch, status
+ * is IMB_STATUS_ERROR and the decrypted output is cleared. For in-place
+ * jobs this wipes the input buffer. The job status is the authoritative
+ * result. Like invalid argument errors, errno is set to
+ * IMB_ERR_JOB_AUTH_VERIFY_FAILED by the call that processed the job,
+ * which may precede the call that returns it. Older libraries reject
+ * these modes in the checked API and have undefined behavior in the
+ * NOCHECK API, so check imb_get_version() before use.
  */
 typedef struct IMB_JOB {
         const void *enc_keys;      /**< Encryption key pointer */

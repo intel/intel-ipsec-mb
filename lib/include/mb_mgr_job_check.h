@@ -46,6 +46,12 @@ is_job_invalid_light(IMB_MGR *state, const IMB_CIPHER_MODE cipher_mode, const IM
                         return 1;
                 }
                 break;
+        case IMB_CIPHER_GCM_VERIFY:
+                if (cipher_direction != IMB_DIR_DECRYPT) {
+                        imb_set_errno(state, IMB_ERR_JOB_CIPH_DIR);
+                        return 1;
+                }
+                /* Fall-through */
         case IMB_CIPHER_GCM:
         case IMB_CIPHER_GCM_SGL:
                 if (key_len_in_bytes != UINT64_C(16) && key_len_in_bytes != UINT64_C(24) &&
@@ -53,7 +59,7 @@ is_job_invalid_light(IMB_MGR *state, const IMB_CIPHER_MODE cipher_mode, const IM
                         imb_set_errno(state, IMB_ERR_JOB_KEY_LEN);
                         return 1;
                 }
-                if (cipher_mode == IMB_CIPHER_GCM && hash_alg != IMB_AUTH_AES_GMAC) {
+                if (cipher_mode != IMB_CIPHER_GCM_SGL && hash_alg != IMB_AUTH_AES_GMAC) {
                         imb_set_errno(state, IMB_ERR_HASH_ALGO);
                         return 1;
                 }
@@ -239,7 +245,7 @@ is_job_invalid_light(IMB_MGR *state, const IMB_CIPHER_MODE cipher_mode, const IM
         case IMB_AUTH_SNOW5G_NIA4:
                 break;
         case IMB_AUTH_AES_GMAC:
-                if (cipher_mode != IMB_CIPHER_GCM) {
+                if (cipher_mode != IMB_CIPHER_GCM && cipher_mode != IMB_CIPHER_GCM_VERIFY) {
                         imb_set_errno(state, IMB_ERR_CIPH_MODE);
                         return 1;
                 }
@@ -606,6 +612,12 @@ is_job_invalid(IMB_MGR *state, const IMB_JOB *job, const IMB_CIPHER_MODE cipher_
                         return 1;
                 }
                 break;
+        case IMB_CIPHER_GCM_VERIFY:
+                if (cipher_direction != IMB_DIR_DECRYPT) {
+                        imb_set_errno(state, IMB_ERR_JOB_CIPH_DIR);
+                        return 1;
+                }
+                /* Fall-through */
         case IMB_CIPHER_GCM:
                 if (job->msg_len_to_cipher_in_bytes > IMB_GCM_MAX_LEN) {
                         imb_set_errno(state, IMB_ERR_JOB_CIPH_LEN);
@@ -1693,7 +1705,7 @@ is_job_invalid(IMB_MGR *state, const IMB_JOB *job, const IMB_CIPHER_MODE cipher_
                         imb_set_errno(state, IMB_ERR_JOB_NULL_AAD);
                         return 1;
                 }
-                if (cipher_mode != IMB_CIPHER_GCM) {
+                if (cipher_mode != IMB_CIPHER_GCM && cipher_mode != IMB_CIPHER_GCM_VERIFY) {
                         imb_set_errno(state, IMB_ERR_CIPH_MODE);
                         return 1;
                 }
@@ -1748,7 +1760,7 @@ is_job_invalid(IMB_MGR *state, const IMB_JOB *job, const IMB_CIPHER_MODE cipher_
                 }
                 /* This GMAC mode is to be used as stand-alone,
                  * not combined with GCM */
-                if (cipher_mode == IMB_CIPHER_GCM) {
+                if (cipher_mode == IMB_CIPHER_GCM || cipher_mode == IMB_CIPHER_GCM_VERIFY) {
                         imb_set_errno(state, IMB_ERR_CIPH_MODE);
                         return 1;
                 }

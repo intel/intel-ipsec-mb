@@ -176,6 +176,7 @@ imb_ct_job_mark_keys(const IMB_JOB *job, const int secret)
         /* cipher key schedule */
         switch (job->cipher_mode) {
         case IMB_CIPHER_GCM:
+        case IMB_CIPHER_GCM_VERIFY:
         case IMB_CIPHER_GCM_SGL:
         case IMB_CIPHER_SM4_GCM:
                 /*
@@ -508,8 +509,11 @@ imb_ct_job_declassify(const IMB_JOB *job)
         /*
          * Jobs rejected by the argument checks never get classified and
          * their fields cannot be trusted (bad pointers or lengths).
+         * A tag mismatch of a verify job completes it with IMB_STATUS_ERROR.
          */
-        if (job == NULL || job->status >= IMB_STATUS_INVALID_ARGS)
+        if (job == NULL ||
+            (job->status >= IMB_STATUS_INVALID_ARGS &&
+             !(job->status == IMB_STATUS_ERROR && job->cipher_mode == IMB_CIPHER_GCM_VERIFY)))
                 return;
 
         imb_ct_job_mark_keys(job, SECRET_UNMARK);
@@ -537,7 +541,26 @@ imb_ct_job_declassify(const IMB_JOB *job)
         imb_ct_secret(job->auth_tag_output, job->auth_tag_output_len_in_bytes, SECRET_UNMARK);
 }
 
+/**
+ * @brief Marks a value derived from secret data as public
+ *
+ * @param ptr start of the region
+ * @param len size of the region in bytes
+ */
+static inline void
+imb_ct_declassify(const void *ptr, const size_t len)
+{
+        imb_ct_secret(ptr, len, SECRET_UNMARK);
+}
+
 #else /* IMB_CONSTANT_TIME_VALIDATION */
+
+static inline void
+imb_ct_declassify(const void *ptr, const size_t len)
+{
+        (void) ptr;
+        (void) len;
+}
 
 static inline void
 imb_ct_job_classify(const IMB_JOB *job)
