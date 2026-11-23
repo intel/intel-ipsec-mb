@@ -89,7 +89,8 @@ SET_ERRNO_TYPES \
         IMB_ERR_PQC_BUFFER_SIZE, \
         IMB_ERR_PQC_PARAMS, \
         IMB_ERR_PQC_CTX_LEN, \
-        IMB_ERR_PQC_MSG_LEN
+        IMB_ERR_PQC_MSG_LEN, \
+        IMB_ERR_JOB_AUTH_VERIFY_FAILED
 
 ;; Reset global imb_errno to 0
 %macro IMB_ERR_CHECK_RESET 0

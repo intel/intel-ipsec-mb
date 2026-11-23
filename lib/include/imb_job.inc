@@ -126,6 +126,8 @@ FIELD   _iv,                            8,      8       ; pointer to IV
 FIELD   _iv_len_in_bytes,               8,      8
 FIELD   _auth_tag_output,               8,      8       ; pointer to hash output
 FIELD   _auth_tag_output_len_in_bytes,  8,      8
+%define _auth_tag_input                 _auth_tag_output
+%define _auth_tag_input_len_in_bytes    _auth_tag_output_len_in_bytes
 
 UNION   _u,     _HMAC_spec_fields_size,     _HMAC_spec_fields_align, \
                 _AES_XCBC_spec_fields_size, _AES_XCBC_spec_fields_align, \

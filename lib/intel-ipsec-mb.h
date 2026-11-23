@@ -357,7 +357,6 @@ typedef enum {
         IMB_ERR_SELFTEST, /**< self-test failed, manager is fail-closed */
         IMB_ERR_BURST_SUITE_ID,
         IMB_ERR_JOB_SGL_STATE,
-        /* add new error types above this comment */
         IMB_ERR_PQC_KEYOP,         /**< PQC key generation or key parse failure */
         IMB_ERR_PQC_SIGNOP,        /**< PQC sign operation failure, or verify operation could not be
                                         performed (as opposed to a cryptographically invalid signature -
@@ -379,7 +378,9 @@ typedef enum {
         IMB_ERR_PQC_CTX_LEN,       /**< PQC context string length out of range */
         IMB_ERR_PQC_MSG_LEN,       /**< PQC message length invalid for the operation
                                         requested */
-        IMB_ERR_MAX                /* don't move this one */
+        IMB_ERR_JOB_AUTH_VERIFY_FAILED, /**< Authentication tag verification failed */
+        /* add new error types above this comment */
+        IMB_ERR_MAX /* don't move this one */
 } IMB_ERR;
 
 /**
@@ -617,9 +618,10 @@ typedef struct IMB_JOB {
                 uint64_t msg_len_to_hash_in_bytes;
                 /**< Length of message to hash (in bytes) */
         }; /**< Length of message to hash */
-        const uint8_t *iv;                     /**< Initialization Vector (IV) */
-        uint64_t iv_len_in_bytes;              /**< IV length in bytes */
-        uint8_t *auth_tag_output;              /**< Authentication tag output.
+        const uint8_t *iv;        /**< Initialization Vector (IV) */
+        uint64_t iv_len_in_bytes; /**< IV length in bytes */
+        union {
+                uint8_t *auth_tag_output;      /**< Authentication tag output.
                                                     For AEAD and MAC algorithms
                                                     in decrypt/verify direction
                                                     the library only computes
@@ -627,9 +629,23 @@ typedef struct IMB_JOB {
                                                     must compare it against
                                                     the received tag in
                                                     constant time and reject
-                                                    the message on mismatch */
-        uint64_t auth_tag_output_len_in_bytes; /**< Authentication tag output
-                                                    length in bytes */
+                                                    the message on mismatch,
+                                                    unless the algorithm
+                                                    verifies the tag itself */
+                const uint8_t *auth_tag_input; /**< Expected authentication
+                                                    tag for algorithms that
+                                                    verify the tag in the
+                                                    library. It is not
+                                                    overwritten */
+        };
+        union {
+                uint64_t auth_tag_output_len_in_bytes; /**< Authentication tag
+                                                            output length in
+                                                            bytes */
+                uint64_t auth_tag_input_len_in_bytes;  /**< Expected
+                                                            authentication tag
+                                                            length in bytes */
+        };
 
         /* Start hash algorithm-specific fields */
         union {

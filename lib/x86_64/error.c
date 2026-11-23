@@ -82,7 +82,8 @@ IMB_DLL_LOCAL const int imb_errno_types[] = { IMB_ERR_NULL_MBMGR,
                                               IMB_ERR_PQC_BUFFER_SIZE,
                                               IMB_ERR_PQC_PARAMS,
                                               IMB_ERR_PQC_CTX_LEN,
-                                              IMB_ERR_PQC_MSG_LEN };
+                                              IMB_ERR_PQC_MSG_LEN,
+                                              IMB_ERR_JOB_AUTH_VERIFY_FAILED };
 
 int
 imb_get_errno(IMB_MGR *mb_mgr)
@@ -239,6 +240,8 @@ imb_get_strerror(int errnum)
                 return "PQC context string length out of range";
         case IMB_ERR_PQC_MSG_LEN:
                 return "PQC message length invalid for the operation requested";
+        case IMB_ERR_JOB_AUTH_VERIFY_FAILED:
+                return "Authentication tag verification failed";
         default:
                 return strerror(errnum);
         }
