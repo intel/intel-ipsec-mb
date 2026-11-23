@@ -1009,6 +1009,196 @@ mksection .text
 %endmacro
 
 ;
+; Add two 32-bit args mod (2^31-1), without a k-register, for intermediate sums
+;
+; The result may be 0 instead of 2^31 - 1 (both represent 0 mod 2^31 - 1), so it
+; can only be used as input to other additions/rotations, not as an LFSR value.
+; For sum = IN_OUT + IN2: if sum > 2^31 - 1, sum - (2^31 - 1) is smaller than
+; sum; otherwise it wraps to a value above sum, so the unsigned minimum of the
+; two is the reduced sum.
+;
+%macro ADD_MOD31_LAZY 4
+%define %%IN_OUT        %1 ; [in/out] ZMM register with first input and output
+%define %%IN2           %2 ; [in] ZMM register with second input
+%define %%ZTMP          %3 ; [clobbered] Temporary ZMM register
+%define %%MASK31        %4 ; [in] ZMM register containing 0x7FFFFFFF's in all dwords
+
+        vpaddd  %%IN_OUT, %%IN_OUT, %%IN2       ; sum (at most 2^32 - 2, no overflow)
+        vpsubd  %%ZTMP, %%IN_OUT, %%MASK31      ; sum - (2^31 - 1), wraps if sum < 2^31 - 1
+        vpminud %%IN_OUT, %%IN_OUT, %%ZTMP
+%endmacro
+
+;
+; Rotate (mult by pow of 2) 32-bit arg and reduce mod (2^31-1), input preserved
+;
+; As ROT_MOD31, but writes the result to a separate register, so the input
+; (an LFSR register in the unrolled rounds) is not overwritten.
+;
+%macro ROT_MOD31_TO 5
+%define %%OUT           %1 ; [out] ZMM register with the rotated dwords
+%define %%IN            %2 ; [in] ZMM register with the input dwords
+%define %%ZTMP          %3 ; [clobbered] Temporary ZMM register
+%define %%MASK31        %4 ; [in] ZMM register containing 0x7FFFFFFF's in all dwords
+%define %%N_BITS        %5 ; [immediate] Number of bits to rotate for each dword
+
+        vpslld     %%ZTMP, %%IN, %%N_BITS
+        vpsrld     %%OUT, %%IN, (31 - %%N_BITS)
+        vpternlogq %%OUT, %%ZTMP, %%MASK31, 0xA8 ; (A | B) & C
+%endmacro
+
+;
+; Add two 32-bit args mod (2^31-1) to a separate output register
+;
+; As ADD_MOD31, but non-destructive. With IN2 never 0, the result is in
+; [1, 2^31 - 1], so it can be used as an LFSR value even when IN1 comes from
+; ADD_MOD31_LAZY (and may be 0). Clobbers k7 (free in all callers).
+;
+%macro ADD_MOD31_TO 4
+%define %%OUT           %1 ; [out] ZMM register with the sum
+%define %%IN1           %2 ; [in] ZMM register with first input
+%define %%IN2           %3 ; [in] ZMM register with second input
+%define %%MASK31        %4 ; [in] ZMM register containing 0x7FFFFFFF's in all dwords
+
+        vpaddd  %%OUT, %%IN1, %%IN2
+        vpcmpud k7, %%OUT, %%MASK31, 6          ; sum > 2^31 - 1
+        vpsubd  %%OUT{k7}, %%OUT, %%MASK31
+%endmacro
+
+;; In the unrolled CIPHER64B the LFSR words of the current round are kept in
+;; ZMM registers named LFSR_0 - LFSR_15 (zmm8 and zmm17-31 are free during the
+;; rounds). LFSR_i holds s_i; after each round the names are rotated, so the
+;; round code uses fixed names and no row index arithmetic.
+
+;; Names for round 1, where s_i is physical state row (i + 1) % 16
+;; (the rolled loop's mapping). Physical row p is loaded into / stored from
+;; zmm17 + p (rows 0-14) or zmm8 (row 15). CIPHER64B runs 16 rounds, and so
+;; 16 rotations, which restores these names for the next instance.
+%xdefine LFSR_0  zmm18
+%xdefine LFSR_1  zmm19
+%xdefine LFSR_2  zmm20
+%xdefine LFSR_3  zmm21
+%xdefine LFSR_4  zmm22
+%xdefine LFSR_5  zmm23
+%xdefine LFSR_6  zmm24
+%xdefine LFSR_7  zmm25
+%xdefine LFSR_8  zmm26
+%xdefine LFSR_9  zmm27
+%xdefine LFSR_10 zmm28
+%xdefine LFSR_11 zmm29
+%xdefine LFSR_12 zmm30
+%xdefine LFSR_13 zmm31
+%xdefine LFSR_14 zmm8
+%xdefine LFSR_15 zmm17
+
+;; s16 replaced s0 in LFSR_0's register: that register becomes LFSR_15 and the
+;; other names move down by one. 16 rotations restore the initial names.
+%macro LFSR_NAMES_ROTATE 0
+%xdefine %%T LFSR_0
+%xdefine LFSR_0  LFSR_1
+%xdefine LFSR_1  LFSR_2
+%xdefine LFSR_2  LFSR_3
+%xdefine LFSR_3  LFSR_4
+%xdefine LFSR_4  LFSR_5
+%xdefine LFSR_5  LFSR_6
+%xdefine LFSR_6  LFSR_7
+%xdefine LFSR_7  LFSR_8
+%xdefine LFSR_8  LFSR_9
+%xdefine LFSR_9  LFSR_10
+%xdefine LFSR_10 LFSR_11
+%xdefine LFSR_11 LFSR_12
+%xdefine LFSR_12 LFSR_13
+%xdefine LFSR_13 LFSR_14
+%xdefine LFSR_14 LFSR_15
+%xdefine LFSR_15 %%T
+%endmacro
+
+;
+; One ZUC round for 16 lanes, with the LFSR in registers LFSR_0 - LFSR_15
+;
+; - Bit reorganization: X0-X3 from the LFSR registers
+; - F function (NONLIN_FUN16): W from X0-X2, R1 and R2 updated
+; - Keystream word Z = X3 ^ W, byte swapped and stored to
+;   [rsp + KEYSTR_OFFSET + (R - 1)*64]
+; - LFSR update: s16 written to LFSR_0's register (s0 is no longer needed).
+;   The caller then rotates the register names (LFSR_NAMES_ROTATE).
+;
+; Clobbers zmm1-zmm7, zmm9, zmm16, k6 and k7.
+;
+%macro ZUC_ROUND16_REG 11
+%define %%R          %1  ; [constant] Round number 1..16 (selects the keystream slot)
+%define %%MODE       %2  ; [constant] "init": add W >> 1 to the LFSR feedback / "work": no W
+%define %%STATE      %3  ; [in] ZUC state pointer (passed to NONLIN_FUN16)
+%define %%LANE_MASK  %4  ; [in] k-register with lanes to update (passed to NONLIN_FUN16)
+%define %%MASK_31    %5  ; [in] ZMM register containing 0x7FFFFFFF's in all dwords
+%define %%X0         %6  ; [clobbered] ZMM register for X0
+%define %%X1         %7  ; [clobbered] ZMM register for X1
+%define %%X2         %8  ; [clobbered] ZMM register for X2
+%define %%R1         %9  ; [in/out] ZMM register with R1 of all lanes
+%define %%R2         %10 ; [in/out] ZMM register with R2 of all lanes
+%define %%INIT_KMASK %11 ; [in] k-register with init lanes ("init" mode only, else no_reg)
+
+        ;; Bit reorganization (X3 to zmm16), "H" = bits 30:15, "L" = bits 15:0
+        ;; X0 = s15H || s14L
+        vpsrld  zmm9, LFSR_15, 15
+        vpslld  %%X0, LFSR_14, 16
+        vpshldd %%X0, zmm9, %%X0, 16
+        ;; X1 = s11L || s9H
+        vpslld  %%X1, LFSR_9, 1
+        vpshldd %%X1, LFSR_11, %%X1, 16
+        ;; X2 = s7L || s5H
+        vpslld  %%X2, LFSR_5, 1
+        vpshldd %%X2, LFSR_7, %%X2, 16
+        ;; X3 = s2L || s0H
+        vpslld  zmm16, LFSR_0, 1
+        vpshldd zmm16, LFSR_2, zmm16, 16
+
+        ;; W = (X0 ^ R1) + R2 (zmm7), R1/R2 updated from X1/X2
+        NONLIN_FUN16 %%STATE, %%LANE_MASK, %%X0, %%X1, %%X2, %%R1, %%R2, \
+                        zmm1, zmm2, zmm3, zmm4, zmm5, zmm6, zmm7
+
+        ;; Keystream word Z = X3 ^ W, bytes swapped to XOR with data later
+        vpxorq  zmm16, zmm7
+        vpshufb zmm16, [rel swap_mask]
+        vmovdqa64 [rsp + KEYSTR_OFFSET + (%%R - 1)*64], zmm16
+
+        ;; LFSR update:
+        ;; s16 = (2^15*s15 + 2^17*s13 + 2^21*s10 + 2^20*s4 + (1 + 2^8)*s0 [+ W >> 1])
+        ;;       mod (2^31 - 1)
+%ifidn %%MODE, init
+        ;; W >> 1 for init lanes, 0 for work lanes (gives the work mode result)
+        vpsrld  zmm7{%%INIT_KMASK}{z}, zmm7, 1
+%endif
+        ;; Terms that do not depend on the previous round
+        ROT_MOD31_TO zmm1, LFSR_0, zmm2, %%MASK_31, 8   ; 2^8 * s0
+        ROT_MOD31_TO zmm3, LFSR_4, zmm4, %%MASK_31, 20  ; 2^20 * s4
+        ROT_MOD31_TO zmm5, LFSR_10, zmm6, %%MASK_31, 21 ; 2^21 * s10
+        ROT_MOD31_TO zmm9, LFSR_13, zmm2, %%MASK_31, 17 ; 2^17 * s13
+
+        ;; Sum them as a tree, with lazy reduction (results in [0, 2^31 - 1])
+%ifidn %%MODE, init
+        ADD_MOD31_LAZY zmm7, LFSR_0, zmm2, %%MASK_31    ; W >> 1 + s0
+        ADD_MOD31_LAZY zmm1, zmm3, zmm4, %%MASK_31      ; 2^8*s0 + 2^20*s4
+        ADD_MOD31_LAZY zmm5, zmm9, zmm6, %%MASK_31      ; 2^21*s10 + 2^17*s13
+        ADD_MOD31_LAZY zmm7, zmm1, zmm2, %%MASK_31
+        ADD_MOD31_LAZY zmm7, zmm5, zmm4, %%MASK_31
+%else
+        ;; s0 + 2^8*s0 (as ADD_MOD31_LAZY, with the sum written to zmm7)
+        vpaddd  zmm7, LFSR_0, zmm1
+        vpsubd  zmm2, zmm7, %%MASK_31
+        vpminud zmm7, zmm7, zmm2
+        ADD_MOD31_LAZY zmm3, zmm5, zmm4, %%MASK_31      ; 2^20*s4 + 2^21*s10
+        ADD_MOD31_LAZY zmm7, zmm3, zmm2, %%MASK_31
+        ADD_MOD31_LAZY zmm7, zmm9, zmm4, %%MASK_31      ; + 2^17*s13
+%endif
+
+        ;; s15 (s16 of the previous round) is added last, so only this
+        ;; rotation and one addition depend on the previous round.
+        ;; 2^15*s15 is never 0, so the canonical add gives s16 in [1, 2^31 - 1].
+        ROT_MOD31_TO zmm1, LFSR_15, zmm2, %%MASK_31, 15
+        ADD_MOD31_TO LFSR_0, zmm7, zmm1, %%MASK_31
+%endmacro
+
+;
 ; Initialize LFSR registers for a single lane, for ZUC-128
 ;
 ; From spec, s_i (LFSR) registers need to be loaded as follows:
@@ -1950,19 +2140,25 @@ ZUC_KEYGEN_SKIP8_16:
 ;;
 ;; Encrypts up to 64 bytes of data
 ;;
-;; 1 - Reads R1 & R2
-;; 2 - Generates up to 64 bytes of keystream (16 rounds of 4 bytes)
-;; 3 - Writes R1 & R2
+;; 1 - Reads R1 & R2 and loads the 16 LFSR rows into ZMM registers (LFSR_0-15)
+;; 2 - Generates 64 bytes of keystream per lane in 16 unrolled rounds of 4 bytes
+;;     (ZUC_ROUND16_REG); the LFSR stays in registers, the register names rotate
+;;     after each round, and each round's keystream word goes to the stack
+;; 3 - Writes the LFSR rows and R1 & R2 back for the lanes in LANE_MASK
 ;; 4 - Transposes the registers containing chunks of 4 bytes of KS for each buffer
 ;; 5 - ZMM16-31 will contain 64 bytes of KS for each buffer
 ;; 6 - Reads 64 bytes of data for each buffer, XOR with KS and writes the ciphertext
+;;
+;; Always 16 rounds: the LFSR register names (see LFSR_NAMES_ROTATE) are back to
+;; their initial mapping only after 16 rounds.
 ;;
 ;; Parameter 5 selects byte masking: 0 = full blocks, 1 = common-prefix final
 ;; block (length 0 means 64), 2 = tails (literal lengths 0 through 64).
 ;;
 ;; Optional 16th parameter: INIT_KMASK - k-register with bits set for init lanes
-;; When provided, init lanes use LFSR_UPDT in init mode (W feedback) while work lanes
-;; use work mode (no W feedback). This allows init and cipher to run in parallel.
+;; When provided, each round runs in init mode: init lanes add W >> 1 to the LFSR
+;; feedback, while W is zeroed for work lanes, which gives the work mode result
+;; (no W feedback). This allows init and cipher to run in parallel.
 ;;
 ;; Clobbers rdi when INIT_KMASK is passed
 ;;
@@ -1988,40 +2184,35 @@ ZUC_KEYGEN_SKIP8_16:
         vmovdqa32   %%R1, [%%STATE + OFS_R1]
         vmovdqa32   %%R2, [%%STATE + OFS_R2]
 
-        ; Generate N*4B of keystream in N rounds
-        xor     %%TMP, %%TMP
+        ; Load the LFSR: s_i of round 1 is state row (i + 1) % 16
+%assign %%I 0
+%rep 16
+        vmovdqa64 LFSR_ %+ %%I, [%%STATE + ((%%I + 1) % 16)*64]
+%assign %%I (%%I + 1)
+%endrep
 
-align_loop
-%%start_loop_cipher:
-        inc     %%TMP
-        BITS_REORG16 %%STATE, %%TMP, %%TMP2, %%LANE_MASK, zmm1, zmm2, zmm3, zmm4, zmm5, zmm6, \
-                        zmm7, zmm8, zmm9, k1, %%X0, %%X1, %%X2, zmm16
-        NONLIN_FUN16 %%STATE, %%LANE_MASK, %%X0, %%X1, %%X2, %%R1, %%R2, \
-                        zmm1, zmm2, zmm3, zmm4, zmm5, zmm6, zmm7
-        ; OFS_X3 XOR W (zmm7)
-        vpxorq      zmm16, zmm7
-        ; Shuffle bytes within KS words to XOR with plaintext later
-        vpshufb         zmm16, [rel swap_mask]
+        ; Generate 16*4B of keystream in 16 unrolled rounds. Each round writes
+        ; s16 to LFSR_0's register; the rotation then names it LFSR_15.
+%assign %%RND 1
+%rep %%NROUNDS
 %if %0 == 16
-        ; Mixed init/work mode:
-        ; - Shift W right by 1 for init LFSR feedback
-        ; - Zero W for work lanes so LFSR_UPDT(init) gives
-        ;   W = 0 + LFSR_0 = LFSR_0 (correct work mode result)
-        vpsrld zmm7 {%%INIT_KMASK}{z}, zmm7, 1
-        LFSR_UPDT16  %%STATE, %%TMP, %%TMP2, %%LANE_MASK, zmm1, zmm2, zmm3, zmm4, zmm5, \
-                        zmm6, %%MASK_31, zmm7, init
+        ZUC_ROUND16_REG %%RND, init, %%STATE, %%LANE_MASK, %%MASK_31, \
+                        %%X0, %%X1, %%X2, %%R1, %%R2, %%INIT_KMASK
 %else
-        LFSR_UPDT16  %%STATE, %%TMP, %%TMP2, %%LANE_MASK, zmm1, zmm2, zmm3, zmm4, zmm5, \
-                        zmm6, %%MASK_31, zmm7, work
+        ZUC_ROUND16_REG %%RND, work, %%STATE, %%LANE_MASK, %%MASK_31, \
+                        %%X0, %%X1, %%X2, %%R1, %%R2, no_reg
 %endif
-
-        mov     %%TMP2, %%TMP
-        dec     %%TMP2
-        shl     %%TMP2, 6
-        vmovdqa64 [rsp + KEYSTR_OFFSET + %%TMP2], zmm16
-
-        cmp     %%TMP, %%NROUNDS
-        jne     %%start_loop_cipher
+        LFSR_NAMES_ROTATE
+%assign %%RND (%%RND + 1)
+%endrep
+        ; 16 rotations restored the initial names, so the rows go back to the
+        ; rows they were loaded from. Only lanes in LANE_MASK are written: the
+        ; other lanes' rows were updated in the registers but are discarded.
+%assign %%I 0
+%rep 16
+        vmovdqa32 [%%STATE + ((%%I + 1) % 16)*64]{%%LANE_MASK}, LFSR_ %+ %%I
+%assign %%I (%%I + 1)
+%endrep
 
 align_label
 %%exit_loop_cipher:
@@ -2219,9 +2410,8 @@ cipher_cleanup:
 ;;
 ;; Keep residual packets in their original lanes. Each iteration consumes up to
 ;; 64 bytes per active lane; finished lanes have zero byte masks. The state of all
-;; 16 lanes is updated (finished lanes' state is not used again), so each round's
-;; LFSR row store can forward to the next round's load: a store with a partial
-;; lane mask cannot forward, which stalls every round of a partially filled block.
+;; 16 lanes is updated (finished lanes' state is not used again), so the tail block
+;; keeps all lanes in register-based 16-round processing without state reordering.
 ;; Always generate 16 rounds so surviving lanes need no LFSR reordering.
 ;; Tails may span many blocks: they are the bytes beyond the common prefix.
 ;; NCA6 (COMPLETE_OFFSET != 0) completes the batch synchronously; finished lanes
