@@ -112,16 +112,24 @@ kat_aead_prepare_job(struct IMB_MGR *mb_mgr, struct IMB_JOB *job, const struct a
                 kat_aead_job_cleanup(job, ops);
                 return -1;
         }
+        test_verify_job_setup(job, vec->tag, tag_len, ops->verify);
 
         return 0;
 }
 
 static int
 kat_aead_job_check(const struct IMB_JOB *job, const struct aead_test *vec,
-                   const struct kat_aead_job_ops *ops)
+                   const struct kat_aead_job_ops *ops, const int err)
 {
         const size_t msg_len = vec->msgSize / 8;
         const void *expected = ops->cipher_direction == IMB_DIR_ENCRYPT ? vec->ct : vec->msg;
+
+        if (ops->verify != TEST_VERIFY_NONE) {
+                if (test_verify_job_check(job, vec->tag, vec->tagSize / 8, ops->verify, 1, err) < 0)
+                        return -1;
+                if (ops->verify != TEST_VERIFY_PASS)
+                        return 0;
+        }
 
         /* Job completion status and output/tag validation are checked before the helper consumes
          * the completed work item.
@@ -158,7 +166,7 @@ kat_aead_round_trip_job(struct IMB_MGR *mb_mgr, const struct aead_test *vec,
         job = IMB_SUBMIT_JOB(mb_mgr);
         if (job == NULL)
                 job = IMB_FLUSH_JOB(mb_mgr);
-        if (job == NULL || kat_aead_job_check(job, vec, ops) < 0) {
+        if (job == NULL || kat_aead_job_check(job, vec, ops, imb_get_errno(mb_mgr)) < 0) {
                 if (job != NULL)
                         kat_aead_cleanup_resources(job, ops);
                 return -1;
@@ -170,11 +178,11 @@ kat_aead_round_trip_job(struct IMB_MGR *mb_mgr, const struct aead_test *vec,
 
 static int
 kat_aead_process_job(struct IMB_JOB *job, const struct aead_test *const *vec_tab,
-                     const uint32_t vec_tab_num, const struct kat_aead_job_ops *ops)
+                     const uint32_t vec_tab_num, const struct kat_aead_job_ops *ops, const int err)
 {
         const uint32_t vec_idx = (uint32_t) (uintptr_t) job->user_data2;
         const int ret =
-                kat_aead_job_check(job, kat_aead_get_vec(vec_tab, vec_tab_num, vec_idx), ops);
+                kat_aead_job_check(job, kat_aead_get_vec(vec_tab, vec_tab_num, vec_idx), ops, err);
 
         kat_aead_job_cleanup(job, ops);
         return ret;
@@ -183,12 +191,12 @@ kat_aead_process_job(struct IMB_JOB *job, const struct aead_test *const *vec_tab
 static int
 kat_aead_process_mixed_job(struct IMB_JOB *job, const struct aead_test *const *vec_tab,
                            const uint32_t vec_tab_num,
-                           const struct kat_aead_job_ops *const *ops_tab)
+                           const struct kat_aead_job_ops *const *ops_tab, const int err)
 {
         const uint32_t vec_idx = (uint32_t) (uintptr_t) job->user_data2;
         const struct kat_aead_job_ops *ops = ops_tab[vec_idx];
         const int ret =
-                kat_aead_job_check(job, kat_aead_get_vec(vec_tab, vec_tab_num, vec_idx), ops);
+                kat_aead_job_check(job, kat_aead_get_vec(vec_tab, vec_tab_num, vec_idx), ops, err);
 
         kat_aead_job_cleanup(job, ops);
         return ret;
@@ -225,14 +233,16 @@ kat_aead_test_submit_flush_mixed(struct IMB_MGR *mb_mgr, const struct aead_test 
                 job = IMB_SUBMIT_JOB(mb_mgr);
                 if (job != NULL) {
                         jobs_rx++;
-                        if (kat_aead_process_mixed_job(job, vec_tab, vec_tab_num, ops_tab) < 0)
+                        if (kat_aead_process_mixed_job(job, vec_tab, vec_tab_num, ops_tab,
+                                                       imb_get_errno(mb_mgr)) < 0)
                                 goto mixed_end;
                 }
         }
 
         while ((job = IMB_FLUSH_JOB(mb_mgr)) != NULL) {
                 jobs_rx++;
-                if (kat_aead_process_mixed_job(job, vec_tab, vec_tab_num, ops_tab) < 0)
+                if (kat_aead_process_mixed_job(job, vec_tab, vec_tab_num, ops_tab,
+                                               imb_get_errno(mb_mgr)) < 0)
                         goto mixed_end;
         }
 
@@ -328,14 +338,15 @@ kat_aead_test_submit_flush(struct IMB_MGR *mb_mgr, const struct aead_test *const
                 job = IMB_SUBMIT_JOB(mb_mgr);
                 if (job != NULL) {
                         jobs_rx++;
-                        if (kat_aead_process_job(job, vec_tab, vec_tab_num, ops) < 0)
+                        if (kat_aead_process_job(job, vec_tab, vec_tab_num, ops,
+                                                 imb_get_errno(mb_mgr)) < 0)
                                 goto submit_end;
                 }
         }
 
         while ((job = IMB_FLUSH_JOB(mb_mgr)) != NULL) {
                 jobs_rx++;
-                if (kat_aead_process_job(job, vec_tab, vec_tab_num, ops) < 0)
+                if (kat_aead_process_job(job, vec_tab, vec_tab_num, ops, imb_get_errno(mb_mgr)) < 0)
                         goto submit_end;
         }
         ret = jobs_rx == num_jobs ? 0 : -1;
@@ -397,7 +408,8 @@ kat_aead_test_burst(struct IMB_MGR *mb_mgr, const struct aead_test *const *vec_t
                 for (uint32_t i = 0; i < completed_jobs; i++) {
                         IMB_JOB *job = mode == KAT_AEAD_CCM_BURST ? &aead_jobs[i] : jobs[i];
 
-                        if (kat_aead_process_job(job, vec_tab, vec_tab_num, ops) < 0)
+                        if (kat_aead_process_job(job, vec_tab, vec_tab_num, ops,
+                                                 imb_get_errno(mb_mgr)) < 0)
                                 goto burst_end;
                         jobs_rx++;
                 }

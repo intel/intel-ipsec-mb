@@ -3397,6 +3397,56 @@ test_get_apis(struct IMB_MGR *mb_mgr)
         return 0;
 }
 
+/*
+ * @brief Tests invalid tag verification job arguments
+ */
+static int
+test_job_verify_api(struct IMB_MGR *mb_mgr)
+{
+        struct chacha20_poly1305_context_data chacha_ctx;
+        struct gcm_context_data gcm_ctx;
+        struct IMB_JOB template_job;
+        static const struct {
+                IMB_CIPHER_MODE cipher;
+                IMB_CIPHER_DIRECTION dir;
+                IMB_HASH_ALG hash;
+                int err;
+        } inv_tab[] = {
+                { IMB_CIPHER_GCM_VERIFY, IMB_DIR_ENCRYPT, IMB_AUTH_AES_GMAC, IMB_ERR_JOB_CIPH_DIR },
+                { IMB_CIPHER_GCM_VERIFY, IMB_DIR_DECRYPT, IMB_AUTH_NULL, IMB_ERR_HASH_ALGO },
+        };
+
+        printf("Invalid tag verification arguments test:\n");
+
+        for (size_t i = 0; i < DIM(inv_tab); i++) {
+                fill_in_job(&template_job, inv_tab[i].cipher, inv_tab[i].dir, inv_tab[i].hash,
+                            IMB_ORDER_HASH_CIPHER, &chacha_ctx, &gcm_ctx);
+                /* fill_in_job() selects IMB_CIPHER_GCM for IMB_AUTH_AES_GMAC */
+                template_job.cipher_mode = inv_tab[i].cipher;
+                template_job.hash_alg = inv_tab[i].hash;
+                if (!is_submit_invalid(mb_mgr, &template_job, (int) i, inv_tab[i].err))
+                        return 1;
+                print_progress();
+        }
+
+        fill_in_job(&template_job, IMB_CIPHER_GCM_VERIFY, IMB_DIR_DECRYPT, IMB_AUTH_AES_GMAC,
+                    IMB_ORDER_HASH_CIPHER, &chacha_ctx, &gcm_ctx);
+        template_job.cipher_mode = IMB_CIPHER_GCM_VERIFY;
+
+        /* tag verification is not supported by the AEAD burst API */
+        if (IMB_SUBMIT_AEAD_BURST(mb_mgr, &template_job, 1, IMB_CIPHER_GCM_VERIFY, IMB_DIR_DECRYPT,
+                                  IMB_KEY_128_BYTES) != 0 ||
+            imb_get_errno(mb_mgr) != IMB_ERR_CIPH_MODE) {
+                printf("%s: AEAD burst API accepted IMB_CIPHER_GCM_VERIFY\n", __func__);
+                return 1;
+        }
+        print_progress();
+
+        if (!quiet_mode)
+                printf("\n");
+        return 0;
+}
+
 int
 api_test(struct IMB_MGR *mb_mgr)
 {
@@ -3418,6 +3468,9 @@ api_test(struct IMB_MGR *mb_mgr)
         run++;
 
         errors += test_job_invalid_misc_args(mb_mgr);
+        run++;
+
+        errors += test_job_verify_api(mb_mgr);
         run++;
 
         errors += test_reset_api(mb_mgr);

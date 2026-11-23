@@ -11,6 +11,7 @@
 
 #include <intel-ipsec-mb.h>
 #include "aead_test.h"
+#include "utils.h"
 
 /**
  * @brief Set algorithm-specific AEAD job fields.
@@ -66,6 +67,8 @@ struct kat_aead_job_ops {
         IMB_CHAIN_ORDER chain_order;
         uint32_t key_len_in_bytes;
         int in_place;
+        /* Library tag verification mode (decrypt only). */
+        enum test_verify_mode verify;
 };
 
 /**

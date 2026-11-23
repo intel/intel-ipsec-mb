@@ -978,6 +978,11 @@ static const struct aead_test_vec aead_tests[] = {
           0, 0, 1, 1, 0, 46, 1 },
         { "AES-CCM-128-DEC", IMB_CIPHER_CCM, IMB_AUTH_AES_CCM, IMB_DIR_DECRYPT, 16, 13, 8, 4, 16, 2,
           0, 0, 1, 1, 0, 46, 1 },
+        /* tag verification -- expected tag read from auth_tag_input */
+        { "AES-GCM-128-DEC-VERIFY", IMB_CIPHER_GCM_VERIFY, IMB_AUTH_AES_GMAC, IMB_DIR_DECRYPT, 16,
+          12, 16, 1, 16, 1, 0, 0, 1, 1, 0, 0, 1 },
+        { "AES-GCM-256-DEC-VERIFY", IMB_CIPHER_GCM_VERIFY, IMB_AUTH_AES_GMAC, IMB_DIR_DECRYPT, 32,
+          12, 16, 1, 16, 1, 0, 0, 1, 1, 0, 0, 1 },
         /* CHACHA20-POLY1305 -- fixed tag 16 only */
         { "CHACHA20-POLY-ENC", IMB_CIPHER_CHACHA20_POLY1305, IMB_AUTH_CHACHA20_POLY1305,
           IMB_DIR_ENCRYPT, 32, 12, 16, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1 },

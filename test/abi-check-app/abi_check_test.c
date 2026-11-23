@@ -31,6 +31,7 @@
 #include "algo_maps.h"
 #include "job_params.h"
 #include "job_utils.h"
+#include "misc.h"
 #include "utils.h"
 #include "abi_probe.h"
 
@@ -179,6 +180,25 @@ record_failure(const char *algo, const IMB_ARCH arch, const char *stage, const u
 }
 
 /**
+ * @brief Checks the status of a completed job.
+ *
+ * The expected tag of verify jobs is not set, so a tag
+ * mismatch is the expected outcome for them.
+ *
+ * @param [in] job completed job
+ *
+ * @retval 1 job completed as expected
+ * @retval 0 otherwise
+ */
+static int
+is_job_status_ok(const IMB_JOB *job)
+{
+        if (is_verify(job->cipher_mode))
+                return job->status == IMB_STATUS_ERROR;
+        return job->status == IMB_STATUS_COMPLETED;
+}
+
+/**
  * @brief Probe one algorithm for callee-saved register corruption.
  *
  * Submits jobs one at a time, checking register preservation after every
@@ -294,7 +314,7 @@ probe_algo_job(IMB_MGR *mb_mgr, const IMB_ARCH arch, const struct params_s *para
                 if (mask != 0)
                         record_failure(algo_name, arch, "SUBMIT", mask);
 
-                if (ret_ptr != NULL && ((IMB_JOB *) ret_ptr)->status != IMB_STATUS_COMPLETED) {
+                if (ret_ptr != NULL && !is_job_status_ok((IMB_JOB *) ret_ptr)) {
                         fprintf(stderr, "[ERROR] %s: job did not complete successfully: %s\n",
                                 algo_name, imb_get_strerror(imb_get_errno(mb_mgr)));
                         return -1;
@@ -413,6 +433,12 @@ init_arch_mgr(IMB_MGR *mb_mgr, const IMB_ARCH arch)
 static void
 run_arch(const IMB_ARCH arch)
 {
+        static const struct {
+                IMB_CIPHER_MODE cipher_mode;
+                IMB_HASH_ALG hash_alg;
+        } verify_tab[] = {
+                { IMB_CIPHER_GCM_VERIFY, IMB_AUTH_AES_GMAC },
+        };
         IMB_MGR *mb_mgr = alloc_mb_mgr(flags);
         struct params_s params;
         struct probe_data *pd;
@@ -486,6 +512,21 @@ run_arch(const IMB_ARCH arch)
                 params.key_size = aead_algo_str_map[i].values.job_params.key_size;
                 if (probe_algo(mb_mgr, arch, &params, aead_algo_str_map[i].name, pd, check_vzu) <
                     0) {
+                        num_drain_errors++;
+                        init_arch_mgr(mb_mgr, arch);
+                }
+        }
+
+        /* tag verification algorithms, decrypt only */
+        for (size_t i = 0; i < IMB_DIM(verify_tab); i++) {
+                memset(&params, 0, sizeof(params));
+                params.cipher_mode = verify_tab[i].cipher_mode;
+                params.hash_alg = verify_tab[i].hash_alg;
+                params.key_size = IMB_KEY_128_BYTES;
+                const char *name = misc_cipher_mode_to_str(params.cipher_mode);
+
+                if (probe_algo_job(mb_mgr, arch, &params, name, pd, check_vzu, IMB_DIR_DECRYPT,
+                                   64) < 0) {
                         num_drain_errors++;
                         init_arch_mgr(mb_mgr, arch);
                 }

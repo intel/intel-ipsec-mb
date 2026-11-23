@@ -8,6 +8,7 @@
 #define TESTAPP_UTILS_H
 
 #include <stdio.h>
+#include <string.h>
 #include <fcntl.h>
 #ifdef _WIN32
 #include <malloc.h>
@@ -134,6 +135,107 @@ static inline int
 is_verify(const IMB_CIPHER_MODE cipher_mode)
 {
         return cipher_mode == IMB_CIPHER_GCM_VERIFY;
+}
+
+/**
+ * @brief Library tag verification test modes
+ */
+enum test_verify_mode {
+        TEST_VERIFY_NONE = 0,   /**< library outputs the computed tag */
+        TEST_VERIFY_PASS,       /**< library verifies the correct expected tag */
+        TEST_VERIFY_FAIL_FIRST, /**< expected tag corrupted in the first byte */
+        TEST_VERIFY_FAIL_MID,   /**< expected tag corrupted in the middle byte */
+        TEST_VERIFY_FAIL_LAST,  /**< expected tag corrupted in the last byte */
+};
+
+/**
+ * @brief Returns the corrupted tag byte position of a verify failure mode
+ *
+ * @param mode    verification test mode (TEST_VERIFY_FAIL_*)
+ * @param tag_len tag length in bytes
+ *
+ * @return byte position in the expected tag
+ */
+static inline size_t
+test_verify_fail_pos(const enum test_verify_mode mode, const size_t tag_len)
+{
+        if (mode == TEST_VERIFY_FAIL_FIRST)
+                return 0;
+        if (mode == TEST_VERIFY_FAIL_MID)
+                return tag_len / 2;
+        return tag_len - 1;
+}
+
+/**
+ * @brief Sets up library tag verification on a prepared job
+ *
+ * Copies the expected tag into the tag buffer (corrupted for TEST_VERIFY_FAIL_*)
+ * and selects the verify variant of the job algorithm.
+ *
+ * @param job     pointer to job, auth_tag_output must be writable
+ * @param exp_tag pointer to expected tag
+ * @param tag_len tag length in bytes
+ * @param mode    verification test mode
+ */
+static inline void
+test_verify_job_setup(struct IMB_JOB *job, const void *exp_tag, const size_t tag_len,
+                      const enum test_verify_mode mode)
+{
+        if (mode == TEST_VERIFY_NONE)
+                return;
+        memcpy(job->auth_tag_output, exp_tag, tag_len);
+        job->auth_tag_input_len_in_bytes = tag_len;
+        if (mode != TEST_VERIFY_PASS && tag_len != 0) {
+                const size_t pos = test_verify_fail_pos(mode, tag_len);
+
+                job->auth_tag_output[pos] = ((const uint8_t *) exp_tag)[pos] ^ 0x80;
+        }
+        if (job->cipher_mode == IMB_CIPHER_GCM)
+                job->cipher_mode = IMB_CIPHER_GCM_VERIFY;
+}
+
+/**
+ * @brief Checks the outcome of a job with library tag verification
+ *
+ * @param job       pointer to completed job
+ * @param exp_tag   pointer to expected tag
+ * @param tag_len   tag length in bytes
+ * @param mode      verification test mode (not TEST_VERIFY_NONE)
+ * @param dst_clear dst must be cleared on verification failure
+ * @param err       errno read right after the call that returned the job
+ *
+ * @return 0 on success or -1 on failure.
+ */
+static inline int
+test_verify_job_check(const struct IMB_JOB *job, const void *exp_tag, const size_t tag_len,
+                      const enum test_verify_mode mode, const int dst_clear, const int err)
+{
+        const uint8_t *tag = job->auth_tag_input;
+        const uint8_t *exp = (const uint8_t *) exp_tag;
+
+        if (!is_verify(job->cipher_mode))
+                return -1;
+
+        if (mode == TEST_VERIFY_PASS) {
+                if (job->status != IMB_STATUS_COMPLETED || err != 0)
+                        return -1;
+                return memcmp(tag, exp_tag, tag_len) != 0 ? -1 : 0;
+        }
+
+        /* synchronous verify jobs are returned by the call that detected the mismatch */
+        if (job->status != IMB_STATUS_ERROR || err != IMB_ERR_JOB_AUTH_VERIFY_FAILED)
+                return -1;
+        /* the corrupted expected tag must not be overwritten */
+        const size_t pos = test_verify_fail_pos(mode, tag_len);
+
+        for (size_t i = 0; i < tag_len; i++)
+                if (tag[i] != (exp[i] ^ (i == pos ? 0x80 : 0)))
+                        return -1;
+        if (dst_clear)
+                for (uint64_t i = 0; i < job->msg_len_to_cipher_in_bytes; i++)
+                        if (job->dst[i] != 0)
+                                return -1;
+        return 0;
 }
 
 void *

@@ -575,7 +575,8 @@ aes_gcm_job_prepare(IMB_MGR *mb_mgr, IMB_JOB *job, const struct aead_test *vec, 
 
 static int
 aes_gcm_test_op(IMB_MGR *mb_mgr, const struct aead_test *vec, const struct gcm_key_data *key,
-                const IMB_CIPHER_DIRECTION dir, const int in_place, const uint32_t key_len)
+                const IMB_CIPHER_DIRECTION dir, const int in_place, const uint32_t key_len,
+                const enum test_verify_mode verify, const enum kat_aead_test_mode mode)
 {
         const struct kat_aead_job_ops ops = {
                 .prepare = aes_gcm_job_prepare,
@@ -587,9 +588,10 @@ aes_gcm_test_op(IMB_MGR *mb_mgr, const struct aead_test *vec, const struct gcm_k
                         dir == IMB_DIR_ENCRYPT ? IMB_ORDER_CIPHER_HASH : IMB_ORDER_HASH_CIPHER,
                 .key_len_in_bytes = key_len,
                 .in_place = in_place,
+                .verify = verify,
         };
 
-        return kat_aead_test(mb_mgr, &vec, 1, 1, &ops, NULL, KAT_AEAD_SUBMIT_FLUSH);
+        return kat_aead_test(mb_mgr, &vec, 1, 1, &ops, NULL, mode);
 }
 
 static void
@@ -614,29 +616,50 @@ test_gcm_job_vectors(struct aead_test const *vector, struct test_suite_context *
                 break;
         }
 
-        if (aes_gcm_test_op(p_gcm_mgr, vector, &gdata_key, IMB_DIR_ENCRYPT, 0, key_len)) {
+        if (aes_gcm_test_op(p_gcm_mgr, vector, &gdata_key, IMB_DIR_ENCRYPT, 0, key_len,
+                            TEST_VERIFY_NONE, KAT_AEAD_SUBMIT_FLUSH)) {
                 test_suite_update(ts, 0, 1);
                 return;
         }
         test_suite_update(ts, 1, 0);
 
-        if (aes_gcm_test_op(p_gcm_mgr, vector, &gdata_key, IMB_DIR_ENCRYPT, 1, key_len)) {
+        if (aes_gcm_test_op(p_gcm_mgr, vector, &gdata_key, IMB_DIR_ENCRYPT, 1, key_len,
+                            TEST_VERIFY_NONE, KAT_AEAD_SUBMIT_FLUSH)) {
                 test_suite_update(ts, 0, 1);
                 return;
         }
         test_suite_update(ts, 1, 0);
 
-        if (aes_gcm_test_op(p_gcm_mgr, vector, &gdata_key, IMB_DIR_DECRYPT, 0, key_len)) {
+        if (aes_gcm_test_op(p_gcm_mgr, vector, &gdata_key, IMB_DIR_DECRYPT, 0, key_len,
+                            TEST_VERIFY_NONE, KAT_AEAD_SUBMIT_FLUSH)) {
                 test_suite_update(ts, 0, 1);
                 return;
         }
         test_suite_update(ts, 1, 0);
 
-        if (aes_gcm_test_op(p_gcm_mgr, vector, &gdata_key, IMB_DIR_DECRYPT, 1, key_len)) {
+        if (aes_gcm_test_op(p_gcm_mgr, vector, &gdata_key, IMB_DIR_DECRYPT, 1, key_len,
+                            TEST_VERIFY_NONE, KAT_AEAD_SUBMIT_FLUSH)) {
                 test_suite_update(ts, 0, 1);
                 return;
         }
         test_suite_update(ts, 1, 0);
+
+        /*
+         * library tag verification with job and burst API: pass out-of-place,
+         * fail in-place with a mismatch in the first, middle and last tag byte
+         */
+        static const enum kat_aead_test_mode verify_modes[] = { KAT_AEAD_SUBMIT_FLUSH,
+                                                                KAT_AEAD_BURST };
+
+        for (size_t m = 0; m < DIM(verify_modes); m++)
+                for (enum test_verify_mode v = TEST_VERIFY_PASS; v <= TEST_VERIFY_FAIL_LAST; v++) {
+                        if (aes_gcm_test_op(p_gcm_mgr, vector, &gdata_key, IMB_DIR_DECRYPT,
+                                            v != TEST_VERIFY_PASS, key_len, v, verify_modes[m])) {
+                                test_suite_update(ts, 0, 1);
+                                return;
+                        }
+                        test_suite_update(ts, 1, 0);
+                }
 
         const struct kat_aead_job_ops encrypt_ops = {
                 .prepare = aes_gcm_job_prepare,
