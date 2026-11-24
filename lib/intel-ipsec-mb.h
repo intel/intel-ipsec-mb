@@ -510,6 +510,9 @@ typedef enum {
         IMB_AUTH_HMAC_SHA3_256,          /**< HMAC-SHA3-256 */
         IMB_AUTH_HMAC_SHA3_384,          /**< HMAC-SHA3-384 */
         IMB_AUTH_HMAC_SHA3_512,          /**< HMAC-SHA3-512 */
+        IMB_AUTH_AES_GMAC_128_VERIFY,    /**< AES128-GMAC, verify tag */
+        IMB_AUTH_AES_GMAC_192_VERIFY,    /**< AES192-GMAC, verify tag */
+        IMB_AUTH_AES_GMAC_256_VERIFY,    /**< AES256-GMAC, verify tag */
         IMB_AUTH_NUM                     /**< Number of hash algorithms */
 } IMB_HASH_ALG;
 
@@ -591,11 +594,13 @@ struct IMB_SGL_IOV {
  * Tag verification is supported in the job API and IMB_SUBMIT_BURST(),
  * not in the cipher, hash or AEAD burst APIs. AES-GCM decrypt verifies
  * with cipher_mode IMB_CIPHER_GCM_VERIFY and hash_alg IMB_AUTH_AES_GMAC.
+ * Stand-alone AES-GMAC verifies with hash_alg IMB_AUTH_AES_GMAC_*_VERIFY.
  * auth_tag_input holds the expected tag of auth_tag_input_len_in_bytes
  * length. On match, status is IMB_STATUS_COMPLETED. On mismatch, status
- * is IMB_STATUS_ERROR and the decrypted output is cleared. For in-place
- * jobs this wipes the input buffer. The job status is the authoritative
- * result. Like invalid argument errors, errno is set to
+ * is IMB_STATUS_ERROR and any output already produced by the cipher is
+ * cleared. With IMB_ORDER_HASH_CIPHER the cipher is not run on mismatch.
+ * For in-place jobs clearing wipes the input buffer. The job status is
+ * the authoritative result. Like invalid argument errors, errno is set to
  * IMB_ERR_JOB_AUTH_VERIFY_FAILED by the call that processed the job,
  * which may precede the call that returns it. Older libraries reject
  * these modes in the checked API and have undefined behavior in the

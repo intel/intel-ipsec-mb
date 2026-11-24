@@ -170,6 +170,35 @@ submit_job_aes_gcm_dec_verify(IMB_MGR *state, IMB_JOB *job, const uint64_t key_s
         return job;
 }
 
+/**
+ * @brief AES-GMAC with authentication tag verification
+ *
+ * The expected tag at auth_tag_input is compared against the computed tag
+ * and it is not overwritten. On mismatch the cipher output is cleared if the
+ * cipher already ran (IMB_ORDER_CIPHER_HASH).
+ *
+ * @param [in]     state    pointer to multi-buffer manager
+ * @param [in,out] job      pointer to job
+ * @param [in]     key_size key size in bytes
+ */
+__forceinline void
+process_gmac_verify(IMB_MGR *state, IMB_JOB *job, const IMB_KEY_SIZE_BYTES key_size)
+{
+        DECLARE_ALIGNED(uint8_t tag[IMB_AES_BLOCK_SIZE], 16) = { 0 };
+        const uint8_t *expected = job->auth_tag_input;
+
+        job->auth_tag_output = tag;
+        process_gmac(state, job, key_size);
+        job->auth_tag_input = expected;
+
+        imb_job_tag_verify(state, job, tag,
+                           job->cipher_mode != IMB_CIPHER_NULL &&
+                                   job->chain_order == IMB_ORDER_CIPHER_HASH);
+#ifdef SAFE_DATA
+        clear_mem(tag, sizeof(tag));
+#endif
+}
+
 __forceinline IMB_JOB *
 SUBMIT_JOB_AES_GCM_DEC(IMB_MGR *state, IMB_JOB *job, const uint64_t key_sz)
 {
@@ -2726,13 +2755,22 @@ SUBMIT_JOB_HASH_EX(IMB_MGR *state, IMB_JOB *job, const IMB_HASH_ALG hash_alg)
                 process_gmac(state, job, IMB_KEY_128_BYTES);
                 job->status |= IMB_STATUS_COMPLETED_AUTH;
                 return job;
+        case IMB_AUTH_AES_GMAC_128_VERIFY:
+                process_gmac_verify(state, job, IMB_KEY_128_BYTES);
+                return job;
         case IMB_AUTH_AES_GMAC_192:
                 process_gmac(state, job, IMB_KEY_192_BYTES);
                 job->status |= IMB_STATUS_COMPLETED_AUTH;
                 return job;
+        case IMB_AUTH_AES_GMAC_192_VERIFY:
+                process_gmac_verify(state, job, IMB_KEY_192_BYTES);
+                return job;
         case IMB_AUTH_AES_GMAC_256:
                 process_gmac(state, job, IMB_KEY_256_BYTES);
                 job->status |= IMB_STATUS_COMPLETED_AUTH;
+                return job;
+        case IMB_AUTH_AES_GMAC_256_VERIFY:
+                process_gmac_verify(state, job, IMB_KEY_256_BYTES);
                 return job;
         case IMB_AUTH_POLY1305:
                 POLY1305_MAC(job);
@@ -3313,6 +3351,24 @@ submit_hash_hmac_sha3_512(IMB_MGR *state, IMB_JOB *job)
         return SUBMIT_JOB_HASH_EX(state, job, IMB_AUTH_HMAC_SHA3_512);
 }
 
+static IMB_JOB *
+submit_hash_aes_gmac_128_verify(IMB_MGR *state, IMB_JOB *job)
+{
+        return SUBMIT_JOB_HASH_EX(state, job, IMB_AUTH_AES_GMAC_128_VERIFY);
+}
+
+static IMB_JOB *
+submit_hash_aes_gmac_192_verify(IMB_MGR *state, IMB_JOB *job)
+{
+        return SUBMIT_JOB_HASH_EX(state, job, IMB_AUTH_AES_GMAC_192_VERIFY);
+}
+
+static IMB_JOB *
+submit_hash_aes_gmac_256_verify(IMB_MGR *state, IMB_JOB *job)
+{
+        return SUBMIT_JOB_HASH_EX(state, job, IMB_AUTH_AES_GMAC_256_VERIFY);
+}
+
 static const submit_flush_fn_t tab_submit_hash[] = {
         /* [0] invalid entry */
         NULL,
@@ -3438,6 +3494,12 @@ static const submit_flush_fn_t tab_submit_hash[] = {
         submit_hash_hmac_sha3_384,
         /* [61] HMAC-SHA3-512 */
         submit_hash_hmac_sha3_512,
+        /* [62] AES-GMAC-128 VERIFY */
+        submit_hash_aes_gmac_128_verify,
+        /* [63] AES-GMAC-192 VERIFY */
+        submit_hash_aes_gmac_192_verify,
+        /* [64] AES-GMAC-256 VERIFY */
+        submit_hash_aes_gmac_256_verify,
 };
 
 /* ========================================================================= */
@@ -3936,6 +3998,12 @@ static const submit_flush_fn_t tab_flush_hash[] = {
         flush_hash_hmac_sha3_384,
         /* [61] HMAC-SHA3-512 */
         flush_hash_hmac_sha3_512,
+        /* [62] AES-GMAC-128 VERIFY */
+        flush_hash_aes_gmac_128,
+        /* [63] AES-GMAC-192 VERIFY */
+        flush_hash_aes_gmac_192,
+        /* [64] AES-GMAC-256 VERIFY */
+        flush_hash_aes_gmac_256,
 };
 
 __forceinline IMB_JOB *

@@ -44,6 +44,43 @@
 #ifdef IMB_CONSTANT_TIME_VALIDATION
 
 /**
+ * @brief Maps an IMB_AUTH_*_VERIFY hash algorithm to its base algorithm
+ *
+ * @param [in] hash_alg hash algorithm
+ *
+ * @return base hash algorithm, or hash_alg if it is not a verify algorithm
+ */
+static inline IMB_HASH_ALG
+imb_hash_verify_base(const IMB_HASH_ALG hash_alg)
+{
+        switch (hash_alg) {
+        case IMB_AUTH_AES_GMAC_128_VERIFY:
+                return IMB_AUTH_AES_GMAC_128;
+        case IMB_AUTH_AES_GMAC_192_VERIFY:
+                return IMB_AUTH_AES_GMAC_192;
+        case IMB_AUTH_AES_GMAC_256_VERIFY:
+                return IMB_AUTH_AES_GMAC_256;
+        default:
+                return hash_alg;
+        }
+}
+
+/**
+ * @brief Checks if a job requests tag verification
+ *
+ * @param [in] job pointer to job
+ *
+ * @retval 1 IMB_CIPHER_GCM_VERIFY or IMB_AUTH_*_VERIFY job
+ * @retval 0 otherwise
+ */
+static inline int
+imb_job_is_verify(const IMB_JOB *job)
+{
+        return job->cipher_mode == IMB_CIPHER_GCM_VERIFY ||
+               imb_hash_verify_base(job->hash_alg) != job->hash_alg;
+}
+
+/**
  * @brief Returns the size in bytes of an expanded AES key schedule
  *
  * @param key_len_in_bytes raw AES key length (16, 24 or 32 bytes)
@@ -271,7 +308,7 @@ imb_ct_job_mark_keys(const IMB_JOB *job, const int secret)
         }
 
         /* authentication key material */
-        switch (job->hash_alg) {
+        switch (imb_hash_verify_base(job->hash_alg)) {
         case IMB_AUTH_AES_GMAC_128:
         case IMB_AUTH_AES_GMAC_192:
         case IMB_AUTH_AES_GMAC_256:
@@ -511,9 +548,8 @@ imb_ct_job_declassify(const IMB_JOB *job)
          * their fields cannot be trusted (bad pointers or lengths).
          * A tag mismatch of a verify job completes it with IMB_STATUS_ERROR.
          */
-        if (job == NULL ||
-            (job->status >= IMB_STATUS_INVALID_ARGS &&
-             !(job->status == IMB_STATUS_ERROR && job->cipher_mode == IMB_CIPHER_GCM_VERIFY)))
+        if (job == NULL || (job->status >= IMB_STATUS_INVALID_ARGS &&
+                            !(job->status == IMB_STATUS_ERROR && imb_job_is_verify(job))))
                 return;
 
         imb_ct_job_mark_keys(job, SECRET_UNMARK);
