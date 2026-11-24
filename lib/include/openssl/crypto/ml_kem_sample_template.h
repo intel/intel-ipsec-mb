@@ -26,6 +26,13 @@
  *
  *   ML_KEM_SAMPLE_INIT_FN               exported ossl_ml_kem_sample_init_* name
  *
+ * and optionally, both or neither of:
+ *
+ *   ML_KEM_KECCAK_X4_STEP              \ x4 Keccak step (SHA3_keccak_x4_step_*)
+ *   ML_KEM_PUBKEY_EXPAND               / and the static fused H(ek) and matrix
+ *                                        expansion name; without them
+ *                                        pubkey_expand is NULL
+ *
  * See ml_kem_sample_hw_x86_64_avx512.c and ml_kem_sample_hw_x86_64_avx2.c
  * for example instantiations. Both use the AVX2 rejection sampling and
  * SamplePolyCBD kernels.
@@ -160,7 +167,7 @@ ML_KEM_GENCBD(const IMB_ML_KEM *self, struct ossl_ml_kem_scalar_st *const out[],
         return 1;
 }
 
-#ifdef ML_KEM_KECCAK_X4_PERMUTE
+#ifdef ML_KEM_KECCAK_X4_STEP
 /*
  * Fused H(ek) and matrix expansion, on lane-scheduled x4 Keccak.
  *
@@ -172,49 +179,36 @@ ML_KEM_GENCBD(const IMB_ML_KEM *self, struct ossl_ml_kem_scalar_st *const out[],
  */
 #define ML_KEM_SHA3_256_RATE 136
 #define ML_KEM_SHAKE128_RATE 168
+/* KECCAK1600_X4_STEP input word masks */
+#define ML_KEM_SHA3_256_WORDS ((1u << (ML_KEM_SHA3_256_RATE / 8)) - 1)
+#define ML_KEM_SHAKE128_WORDS ((1u << (ML_KEM_SHAKE128_RATE / 8)) - 1)
+
+_Static_assert(offsetof(KECCAK1600_X4_STEP, in) == 0 && offsetof(KECCAK1600_X4_STEP, out) == 32 &&
+                       offsetof(KECCAK1600_X4_STEP, in_mask) == 64 &&
+                       offsetof(KECCAK1600_X4_STEP, reset_mask) == 80,
+               "KECCAK1600_X4_STEP layout must match sha3_x4_avx512.asm");
 
 enum { ML_KEM_LANE_IDLE, ML_KEM_LANE_HASH, ML_KEM_LANE_SAMPLE };
-
-/* XOR nwords little endian words of in into lane of the interleaved state */
-static ossl_inline void
-ml_kem_x4_lane_xor(uint64_t *A, const unsigned lane, const uint8_t *in, const unsigned nwords)
-{
-        unsigned w;
-
-        for (w = 0; w < nwords; w++) {
-                uint64_t v;
-
-                memcpy(&v, in + 8 * w, sizeof(v));
-                A[4 * w + lane] ^= v;
-        }
-}
-
-/* Copy nwords words of lane of the interleaved state to out */
-static ossl_inline void
-ml_kem_x4_lane_extract(uint8_t *out, const uint64_t *A, const unsigned lane, const unsigned nwords)
-{
-        unsigned w;
-
-        for (w = 0; w < nwords; w++)
-                memcpy(out + 8 * w, &A[4 * w + lane], sizeof(uint64_t));
-}
 
 static int
 ML_KEM_PUBKEY_EXPAND(const IMB_ML_KEM *self, const uint8_t *ek, const size_t ek_len,
                      ML_KEM_KEY *key)
 {
         uint64_t A[25 * ML_KEM_X4_LANES];
-        /* SHAKE128 rate is the larger one: big enough for either block */
-        uint8_t blk[ML_KEM_SHAKE128_RATE];
-        /* padded SHAKE128 block of rho || i || j */
-        uint8_t seed[ML_KEM_SHAKE128_RATE];
-        /* per-lane job; entry, fresh and n are only used by SAMPLE lanes */
+        /* padded last block of ek */
+        uint8_t last[ML_KEM_SHA3_256_RATE];
+        /* padded SHAKE128 block of rho || i || j, per lane */
+        uint8_t seed[ML_KEM_X4_LANES][ML_KEM_SHAKE128_RATE];
+        /* rate bytes of each lane after every permutation */
+        uint8_t out[ML_KEM_X4_LANES][ML_KEM_SHAKE128_RATE];
+        KECCAK1600_X4_STEP step;
+        /* per-lane job; poly and n are only used by SAMPLE lanes */
         int kind[ML_KEM_X4_LANES] = { 0 };
-        unsigned entry[ML_KEM_X4_LANES] = { 0 }, fresh[ML_KEM_X4_LANES] = { 0 };
+        struct ossl_ml_kem_scalar_st *poly[ML_KEM_X4_LANES] = { NULL };
         uint32_t n[ML_KEM_X4_LANES] = { 0 };
         const unsigned rank = (unsigned) key->vinfo->rank;
         const unsigned total = rank * rank;
-        unsigned next = 0, lane, w;
+        unsigned next = 0, next_i = 0, next_j = 0;
         size_t hpos = 0;
         int hash_final = 0;
 
@@ -222,79 +216,77 @@ ML_KEM_PUBKEY_EXPAND(const IMB_ML_KEM *self, const uint8_t *ek, const size_t ek_
 
         memset(A, 0, sizeof(A));
         memset(seed, 0, sizeof(seed));
-        memcpy(seed, key->rho, ML_KEM_RANDOM_BYTES);
-        seed[ML_KEM_RANDOM_BYTES + 2] = 0x1F;
-        seed[ML_KEM_SHAKE128_RATE - 1] = 0x80;
-
+        for (unsigned lane = 0; lane < ML_KEM_X4_LANES; lane++) {
+                memcpy(seed[lane], key->rho, ML_KEM_RANDOM_BYTES);
+                seed[lane][ML_KEM_RANDOM_BYTES + 2] = 0x1F;
+                seed[lane][ML_KEM_SHAKE128_RATE - 1] = 0x80;
+                step.in[lane] = seed[lane];
+                step.out[lane] = out[lane];
+        }
         kind[0] = ML_KEM_LANE_HASH;
-        for (lane = 1; lane < ML_KEM_X4_LANES; lane++)
-                kind[lane] = ML_KEM_LANE_IDLE;
 
         for (;;) {
                 int active = 0;
 
-                /* Assign matrix entries to free lanes and absorb the next block of each job */
-                for (lane = 0; lane < ML_KEM_X4_LANES; lane++) {
-                        if (kind[lane] == ML_KEM_LANE_IDLE && next < total) {
-                                kind[lane] = ML_KEM_LANE_SAMPLE;
-                                entry[lane] = next++;
-                                n[lane] = 0;
-                                fresh[lane] = 1;
-                        }
+                /* Assign matrix entries to free lanes and set the next input of each job */
+                step.reset_mask = 0;
+                for (unsigned lane = 0; lane < ML_KEM_X4_LANES; lane++) {
+                        step.in_mask[lane] = 0;
 
-                        if (kind[lane] == ML_KEM_LANE_HASH) {
+                        if (kind[lane] == ML_KEM_LANE_IDLE && next < total) {
+                                /* new SHAKE128 instance: reset lane, absorb rho || i || j */
+                                kind[lane] = ML_KEM_LANE_SAMPLE;
+                                poly[lane] = key->m + next;
+                                n[lane] = 0;
+                                seed[lane][ML_KEM_RANDOM_BYTES] = (uint8_t) next_i;
+                                seed[lane][ML_KEM_RANDOM_BYTES + 1] = (uint8_t) next_j;
+                                if (++next_j == rank) {
+                                        next_j = 0;
+                                        next_i++;
+                                }
+                                next++;
+                                step.in[lane] = seed[lane];
+                                step.in_mask[lane] = ML_KEM_SHAKE128_WORDS;
+                                step.reset_mask |= 1u << lane;
+                        } else if (kind[lane] == ML_KEM_LANE_HASH) {
                                 const size_t rem = ek_len - hpos;
 
                                 if (rem >= ML_KEM_SHA3_256_RATE) {
-                                        ml_kem_x4_lane_xor(A, lane, ek + hpos,
-                                                           ML_KEM_SHA3_256_RATE / 8);
+                                        step.in[lane] = ek + hpos;
                                         hpos += ML_KEM_SHA3_256_RATE;
                                 } else {
                                         /* last block: SHA3 padding 0x06 ... 0x80 */
-                                        memset(blk, 0, ML_KEM_SHA3_256_RATE);
-                                        memcpy(blk, ek + hpos, rem);
-                                        blk[rem] ^= 0x06;
-                                        blk[ML_KEM_SHA3_256_RATE - 1] ^= 0x80;
-                                        ml_kem_x4_lane_xor(A, lane, blk, ML_KEM_SHA3_256_RATE / 8);
+                                        memset(last, 0, sizeof(last));
+                                        memcpy(last, ek + hpos, rem);
+                                        last[rem] ^= 0x06;
+                                        last[ML_KEM_SHA3_256_RATE - 1] ^= 0x80;
+                                        step.in[lane] = last;
                                         hpos = ek_len;
                                         hash_final = 1;
                                 }
-                                active = 1;
-                        } else if (kind[lane] == ML_KEM_LANE_SAMPLE) {
-                                if (fresh[lane]) {
-                                        /* new SHAKE128 instance: zero lane, absorb seed */
-                                        for (w = 0; w < 25; w++)
-                                                A[4 * w + lane] = 0;
-                                        seed[ML_KEM_RANDOM_BYTES] = (uint8_t) (entry[lane] / rank);
-                                        seed[ML_KEM_RANDOM_BYTES + 1] =
-                                                (uint8_t) (entry[lane] % rank);
-                                        ml_kem_x4_lane_xor(A, lane, seed, ML_KEM_SHAKE128_RATE / 8);
-                                        fresh[lane] = 0;
-                                }
-                                /* else: squeeze the next block, nothing to absorb */
-                                active = 1;
+                                step.in_mask[lane] = ML_KEM_SHA3_256_WORDS;
                         }
+                        /* a SAMPLE lane already running squeezes: nothing to absorb */
+                        if (kind[lane] != ML_KEM_LANE_IDLE)
+                                active = 1;
                 }
 
                 if (!active)
                         break;
 
-                ML_KEM_KECCAK_X4_PERMUTE(A);
+                ML_KEM_KECCAK_X4_STEP(A, &step);
 
                 /* Consume the output of each lane */
-                for (lane = 0; lane < ML_KEM_X4_LANES; lane++) {
+                for (unsigned lane = 0; lane < ML_KEM_X4_LANES; lane++) {
                         if (kind[lane] == ML_KEM_LANE_HASH) {
                                 if (hash_final) {
-                                        ml_kem_x4_lane_extract(key->pkhash, A, lane,
-                                                               ML_KEM_PKHASH_BYTES / 8);
+                                        memcpy(key->pkhash, out[lane], ML_KEM_PKHASH_BYTES);
                                         kind[lane] = ML_KEM_LANE_IDLE;
                                 }
                         } else if (kind[lane] == ML_KEM_LANE_SAMPLE) {
-                                struct ossl_ml_kem_scalar_st *out = key->m + entry[lane];
-
-                                ml_kem_x4_lane_extract(blk, A, lane, ML_KEM_SHAKE128_RATE / 8);
-                                n[lane] += ml_kem_rej_uniform_block_avx2(
-                                        out->c + n[lane], ML_KEM_DEGREE - n[lane], blk);
+                                n[lane] += ml_kem_rej_uniform_block_avx2(poly[lane]->c + n[lane],
+                                                                         ML_KEM_DEGREE - n[lane],
+                                                                         out[lane]);
                                 if (n[lane] >= ML_KEM_DEGREE)
                                         kind[lane] = ML_KEM_LANE_IDLE;
                         }
@@ -303,14 +295,14 @@ ML_KEM_PUBKEY_EXPAND(const IMB_ML_KEM *self, const uint8_t *ek, const size_t ek_
 
         return 1;
 }
-#endif /* ML_KEM_KECCAK_X4_PERMUTE */
+#endif /* ML_KEM_KECCAK_X4_STEP */
 
 void
 ML_KEM_SAMPLE_INIT_FN(IMB_ML_KEM *self)
 {
         self->matrix_expand = ML_KEM_MATRIX_EXPAND;
         self->gencbd = ML_KEM_GENCBD;
-#ifdef ML_KEM_KECCAK_X4_PERMUTE
+#ifdef ML_KEM_KECCAK_X4_STEP
         self->pubkey_expand = ML_KEM_PUBKEY_EXPAND;
 #else
         self->pubkey_expand = NULL;

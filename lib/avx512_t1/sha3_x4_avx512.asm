@@ -347,25 +347,151 @@ align_loop
         add     rcx, r12
         ret
 
-;; SHAKE x4 functions for one rate
-;; void SHA3_keccak_x4_permute_avx512vl(uint64_t *state)
+;; KECCAK1600_X4_STEP field offsets (see internal/sha3.h)
+%define STEP_IN         0               ; 4 input block pointers
+%define STEP_OUT        (4 * 8)         ; 4 output block pointers
+%define STEP_MASK       (8 * 8)         ; 4 dword input word masks
+%define STEP_RESET      (8 * 8 + 4 * 4) ; dword mask of lanes to reset
+
+;; 4x4 qword transpose: rows %1-%4 into columns %5-%8
+;; Clobbers ymm29-ymm30 and the row registers %1-%2. The output registers
+;; must not overlap ymm29-ymm30 or the rows still to be read.
+%macro TRANSPOSE_4X4_Q 8
+%define %%R0 %1
+%define %%R1 %2
+%define %%R2 %3
+%define %%R3 %4
+%define %%C0 %5
+%define %%C1 %6
+%define %%C2 %7
+%define %%C3 %8
+        vpunpcklqdq     ymm29, %%R0, %%R1       ; r0[0] r1[0] r0[2] r1[2]
+        vpunpckhqdq     ymm30, %%R0, %%R1       ; r0[1] r1[1] r0[3] r1[3]
+        vpunpcklqdq     %%R0, %%R2, %%R3        ; r2[0] r3[0] r2[2] r3[2]
+        vpunpckhqdq     %%R1, %%R2, %%R3        ; r2[1] r3[1] r2[3] r3[3]
+        vshufi64x2      %%C0, ymm29, %%R0, 0x0
+        vshufi64x2      %%C2, ymm29, %%R0, 0x3
+        vshufi64x2      %%C1, ymm30, %%R1, 0x0
+        vshufi64x2      %%C3, ymm30, %%R1, 0x3
+%endmacro
+
+;; XOR words 4*g to 4*g+3 of the four input blocks (lane input pointers in
+;; r8-r11) into state registers ymm<4*g> to ymm<4*g+3>. Bit w of a lane's
+;; input mask (k3-k6, from STEP_MASK) selects word w, so the 4 bits of group
+;; g are shifted down to bits 0-3 for the masked ymm load. Only the selected
+;; words are read from memory.
+;; Clobbers: k1, ymm25-ymm31
+%macro X4_ABSORB_GROUP 1
+%assign %%g %1
+%assign %%w0 (4 * %%g)
+%assign %%w1 (4 * %%g + 1)
+%assign %%w2 (4 * %%g + 2)
+%assign %%w3 (4 * %%g + 3)
+%if %%g == 0
+        vmovdqu64       ymm25{k3}{z}, [r8]
+        vmovdqu64       ymm26{k4}{z}, [r9]
+        vmovdqu64       ymm27{k5}{z}, [r10]
+        vmovdqu64       ymm28{k6}{z}, [r11]
+%else
+        kshiftrd        k1, k3, 4 * %%g
+        vmovdqu64       ymm25{k1}{z}, [r8 + 32 * %%g]
+        kshiftrd        k1, k4, 4 * %%g
+        vmovdqu64       ymm26{k1}{z}, [r9 + 32 * %%g]
+        kshiftrd        k1, k5, 4 * %%g
+        vmovdqu64       ymm27{k1}{z}, [r10 + 32 * %%g]
+        kshiftrd        k1, k6, 4 * %%g
+        vmovdqu64       ymm28{k1}{z}, [r11 + 32 * %%g]
+%endif
+        TRANSPOSE_4X4_Q ymm25, ymm26, ymm27, ymm28, ymm31, ymm27, ymm28, ymm26
+        vpxorq          ymm %+ %%w0, ymm %+ %%w0, ymm31
+        vpxorq          ymm %+ %%w1, ymm %+ %%w1, ymm27
+        vpxorq          ymm %+ %%w2, ymm %+ %%w2, ymm28
+        vpxorq          ymm %+ %%w3, ymm %+ %%w3, ymm26
+%endmacro
+
+;; Store words 4*g to 4*g+3 of each lane from state registers ymm<4*g> to
+;; ymm<4*g+3> to the lane output pointers in r8-r11, under mask k2
+;; Clobbers: ymm25-ymm31
+%macro X4_EXTRACT_GROUP 1
+%assign %%g %1
+%assign %%w0 (4 * %%g)
+%assign %%w1 (4 * %%g + 1)
+%assign %%w2 (4 * %%g + 2)
+%assign %%w3 (4 * %%g + 3)
+        vmovdqa64       ymm25, ymm %+ %%w0
+        vmovdqa64       ymm26, ymm %+ %%w1
+        TRANSPOSE_4X4_Q ymm25, ymm26, ymm %+ %%w2, ymm %+ %%w3, ymm27, ymm28, ymm31, ymm26
+        vmovdqu64       [r8 + 32 * %%g]{k2}, ymm27
+        vmovdqu64       [r9 + 32 * %%g]{k2}, ymm28
+        vmovdqu64       [r10 + 32 * %%g]{k2}, ymm31
+        vmovdqu64       [r11 + 32 * %%g]{k2}, ymm26
+%endmacro
+
+;; void SHA3_keccak_x4_step_avx512vl(uint64_t *state,
+;;                                   const KECCAK1600_X4_STEP *step)
 ;;
-;; Applies Keccak-f[1600] to each of the four interleaved states in place.
-;; Lets the caller drive lanes with different rates, paddings and lengths.
+;; One step of four independent Keccak instances, each lane possibly running
+;; a different SHA3/SHAKE function: zero the lanes in step->reset_mask, XOR
+;; the words selected by step->in_mask[lane] (bit w: word w, w < 21) of
+;; step->in[lane] into the state, apply Keccak-f[1600], then write the first
+;; 168 bytes (SHAKE128 rate) of each lane to step->out[lane].
 align_function
-MKGLOBAL(SHA3_keccak_x4_permute_avx512vl,function,internal)
-SHA3_keccak_x4_permute_avx512vl:
+MKGLOBAL(SHA3_keccak_x4_step_avx512vl,function,internal)
+SHA3_keccak_x4_step_avx512vl:
         endbranch64
 %ifndef LINUX
-        WIN_SYSV_STUB keccak_x4_permute_sysv, 1
+        WIN_SYSV_STUB keccak_x4_step_sysv, 2
 %endif
 ;; System V body, also called by the Windows entry stub
-keccak_x4_permute_sysv:
+keccak_x4_step_sysv:
         push    r13
         push    r14
 
         call    keccak_1600_load_state_x4
+
+        ;; zero the lanes starting a new instance
+        mov             eax, [rsi + STEP_RESET]
+        kmovw           k1, eax
+        vpxorq          ymm31, ymm31, ymm31
+%assign i 0
+%rep 25
+        vmovdqa64       ymm %+ i {k1}, ymm31
+%assign i (i + 1)
+%endrep
+
+        ;; absorb words 0-23 (bits 21-23 of the masks are clear)
+        kmovd   k3, [rsi + STEP_MASK + 0 * 4]
+        kmovd   k4, [rsi + STEP_MASK + 1 * 4]
+        kmovd   k5, [rsi + STEP_MASK + 2 * 4]
+        kmovd   k6, [rsi + STEP_MASK + 3 * 4]
+        mov     r8, [rsi + STEP_IN + 0 * 8]
+        mov     r9, [rsi + STEP_IN + 1 * 8]
+        mov     r10, [rsi + STEP_IN + 2 * 8]
+        mov     r11, [rsi + STEP_IN + 3 * 8]
+%assign g 0
+%rep 6
+        X4_ABSORB_GROUP g
+%assign g (g + 1)
+%endrep
+
         call    keccak1600_block_64bit
+
+        ;; extract words 0-20 (168 bytes) of each lane
+        mov     r8, [rsi + STEP_OUT + 0 * 8]
+        mov     r9, [rsi + STEP_OUT + 1 * 8]
+        mov     r10, [rsi + STEP_OUT + 2 * 8]
+        mov     r11, [rsi + STEP_OUT + 3 * 8]
+        mov     eax, 0xf
+        kmovw   k2, eax
+%assign g 0
+%rep 5
+        X4_EXTRACT_GROUP g
+%assign g (g + 1)
+%endrep
+        mov     eax, 0x1
+        kmovw   k2, eax
+        X4_EXTRACT_GROUP 5
+
         call    keccak_1600_save_state_x4
 
         clear_all_zmms_asm
@@ -374,6 +500,7 @@ keccak_x4_permute_sysv:
         pop     r13
         ret
 
+;; SHAKE x4 functions for one rate
 %macro SHAKE_X4_FUNCS 2
 %define %%BITS  %1      ; [in] SHAKE variant (128 or 256)
 %define %%RATE  %2      ; [in] rate in bytes

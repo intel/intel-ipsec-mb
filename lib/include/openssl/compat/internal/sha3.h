@@ -115,12 +115,24 @@ typedef struct {
 } KECCAK1600_X4_CTX;
 
 /*
- * Keccak-f[1600] of the four interleaved states A[w*4+lane] (w=0..24), in
- * place (AVX-512VL). Absorb, padding and extraction are left to the caller,
- * so each lane may run a different SHA3/SHAKE function.
+ * Per-lane arguments of one SHA3_keccak_x4_step_avx512vl() call. The field
+ * offsets are hard-coded in sha3_x4_avx512.asm.
+ */
+typedef struct {
+        const uint8_t *in[4]; /* block to absorb, only the in_mask words are read */
+        uint8_t *out[4];      /* 168 bytes (21 words) written after the permutation */
+        uint32_t in_mask[4];  /* bit w (w < 21): XOR word w of in[lane] into the lane */
+        uint32_t reset_mask;  /* bit lane: zero the lane before absorbing */
+} KECCAK1600_X4_STEP;
+
+/*
+ * One step of the four interleaved states A[w*4+lane] (w=0..24), in place
+ * (AVX-512VL): reset lanes, absorb, apply Keccak-f[1600] and extract. Each
+ * lane may run a different SHA3/SHAKE function: padding and rate are left to
+ * the caller.
  */
 void
-SHA3_keccak_x4_permute_avx512vl(uint64_t *A);
+SHA3_keccak_x4_step_avx512vl(uint64_t *A, const KECCAK1600_X4_STEP *step);
 
 /* SHAKE-128 x4 incremental API */
 void
