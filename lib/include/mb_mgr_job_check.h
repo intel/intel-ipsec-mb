@@ -172,6 +172,16 @@ is_job_invalid_light(IMB_MGR *state, const IMB_CIPHER_MODE cipher_mode, const IM
                         imb_set_errno(state, IMB_ERR_JOB_KEY_LEN);
                         return 1;
                 }
+                if (cipher_mode == IMB_CIPHER_CHACHA20_POLY1305 &&
+                    hash_alg != IMB_AUTH_CHACHA20_POLY1305) {
+                        imb_set_errno(state, IMB_ERR_HASH_ALGO);
+                        return 1;
+                }
+                if (cipher_mode == IMB_CIPHER_CHACHA20_POLY1305_SGL &&
+                    hash_alg != IMB_AUTH_CHACHA20_POLY1305_SGL) {
+                        imb_set_errno(state, IMB_ERR_HASH_ALGO);
+                        return 1;
+                }
                 break;
         case IMB_CIPHER_AES_NEA5:
         case IMB_CIPHER_SNOW5G_NEA4:
@@ -1339,6 +1349,10 @@ is_job_invalid(IMB_MGR *state, const IMB_JOB *job, const IMB_CIPHER_MODE cipher_
                         imb_set_errno(state, IMB_ERR_JOB_IV_LEN);
                         return 1;
                 }
+                if (hash_alg != IMB_AUTH_CHACHA20_POLY1305) {
+                        imb_set_errno(state, IMB_ERR_HASH_ALGO);
+                        return 1;
+                }
                 break;
         case IMB_CIPHER_CHACHA20_POLY1305_SGL:
                 if (job->iv == NULL) {
@@ -1355,6 +1369,10 @@ is_job_invalid(IMB_MGR *state, const IMB_JOB *job, const IMB_CIPHER_MODE cipher_
                 }
                 if (key_len_in_bytes != UINT64_C(32)) {
                         imb_set_errno(state, IMB_ERR_JOB_KEY_LEN);
+                        return 1;
+                }
+                if (hash_alg != IMB_AUTH_CHACHA20_POLY1305_SGL) {
+                        imb_set_errno(state, IMB_ERR_HASH_ALGO);
                         return 1;
                 }
                 switch (job->sgl_state) {

@@ -2485,6 +2485,32 @@ test_job_invalid_misc_args(struct IMB_MGR *mb_mgr)
                         }
                 }
 
+        /* CHACHA20-POLY1305 AEAD paired with other than its own hash algorithm */
+        static const IMB_CIPHER_MODE chacha_aead_tab[] = { IMB_CIPHER_CHACHA20_POLY1305,
+                                                           IMB_CIPHER_CHACHA20_POLY1305_SGL };
+        static const IMB_HASH_ALG chacha_inv_hash_tab[] = { IMB_AUTH_NULL, IMB_AUTH_AES_GMAC_128 };
+
+        for (size_t i = 0; i < DIM(chacha_aead_tab); i++)
+                for (size_t j = 0; j < DIM(chacha_inv_hash_tab); j++) {
+                        cipher = chacha_aead_tab[i];
+                        hash = cipher == IMB_CIPHER_CHACHA20_POLY1305
+                                       ? IMB_AUTH_CHACHA20_POLY1305
+                                       : IMB_AUTH_CHACHA20_POLY1305_SGL;
+                        fill_in_job(&template_job, cipher, IMB_DIR_ENCRYPT, hash,
+                                    IMB_ORDER_CIPHER_HASH, &chacha_ctx, &gcm_ctx);
+                        template_job.hash_alg = chacha_inv_hash_tab[j];
+
+                        if (!is_submit_invalid(mb_mgr, &template_job, TEST_INVALID_JOB,
+                                               IMB_ERR_HASH_ALGO))
+                                return 1;
+
+                        imb_set_session(mb_mgr, &template_job);
+                        if (!is_submit_burst_invalid(mb_mgr, &template_job, TEST_INVALID_JOB,
+                                                     IMB_ERR_HASH_ALGO))
+                                return 1;
+                        print_progress();
+                }
+
         /* clean up */
         while (IMB_FLUSH_JOB(mb_mgr) != NULL)
                 ;
