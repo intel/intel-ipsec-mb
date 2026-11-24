@@ -22,6 +22,7 @@ set(TEST_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../include)
 set(XVALID_APP_SRC_FILES_C
     ${CMAKE_CURRENT_SOURCE_DIR}/ipsec_xvalid.c
     ${CMAKE_CURRENT_SOURCE_DIR}/xvalid_provider.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/xvalid_provider_native.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/algo_maps.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/job_utils.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/utils.c)

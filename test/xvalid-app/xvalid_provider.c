@@ -9,6 +9,7 @@
 
 #include "utils.h"
 #include "xvalid_provider.h"
+#include "xvalid_provider_impl.h"
 
 /*
  * The public provider API is intentionally backend-neutral. Selection and
@@ -17,16 +18,18 @@
 int
 xval_prov_init(struct xval_prov *provider, const struct xval_prov_params *params)
 {
-        (void) params;
-
         if (provider == NULL) {
                 fprintf(stderr, "Invalid provider init arguments\n");
                 return -1;
         }
 
         memset(provider, 0, sizeof(*provider));
-        provider->name = NULL;
-        return 0;
+        if (params == NULL) {
+                fprintf(stderr, "Invalid provider init arguments\n");
+                return -1;
+        }
+
+        return xval_prov_private_init(provider, params);
 }
 
 /* Check whether a provider supports the selected algorithm/parameter combination. */
