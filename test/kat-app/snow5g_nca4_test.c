@@ -635,6 +635,114 @@ test_snow5g_nca4_carry_schedules(IMB_MGR *mb_mgr, struct test_suite_context *ts,
                 printf("\n");
 }
 
+/** Kind of vector pair with equal full-block counts for the packed two-lane finish. */
+enum pair_kind {
+        PAIR_TAILS,     /**< both lanes have a non-zero tail, of different lengths */
+        PAIR_ZERO_TAIL, /**< one lane has a zero tail, the other a non-zero tail */
+};
+
+/**
+ * @brief Pick two vectors with the same number of full blocks and the tails of @p kind.
+ *
+ * The first pair in table order is taken, preferring a pair that also differs in tag
+ * size and in AAD length; the preference is dropped if the table has no such pair.
+ *
+ * @param [in]  vectors    KAT vectors, terminated by an entry without msg
+ * @param [in]  kind       tail relation of the two vectors
+ * @param [in]  min_blocks smallest number of full blocks of the pair (at least 1)
+ * @param [in]  max_blocks largest number of full blocks of the pair
+ * @param [out] pair       the two vectors, valid on success
+ *
+ * @return Status of the selection.
+ * @retval 0 a pair was found
+ * @retval -1 no pair fits (reported on stderr)
+ */
+static int
+select_pair_vectors(const struct aead_test *vectors, const enum pair_kind kind,
+                    const size_t min_blocks, const size_t max_blocks, const struct aead_test **pair)
+{
+        for (int prefer = 2; prefer >= 0; prefer--) {
+                for (const struct aead_test *a = vectors; a->msg != NULL; a++) {
+                        for (const struct aead_test *b = a + 1; b->msg != NULL; b++) {
+                                const size_t len_a = a->msgSize / 8;
+                                const size_t len_b = b->msgSize / 8;
+                                const size_t blocks = len_a / NCA4_BLOCK_BYTES;
+                                const size_t tail_a = len_a % NCA4_BLOCK_BYTES;
+                                const size_t tail_b = len_b % NCA4_BLOCK_BYTES;
+                                const int tails_ok =
+                                        (kind == PAIR_TAILS)
+                                                ? (tail_a != 0 && tail_b != 0 && tail_a != tail_b)
+                                                : ((tail_a == 0) != (tail_b == 0));
+
+                                if (blocks != len_b / NCA4_BLOCK_BYTES || blocks < min_blocks ||
+                                    blocks > max_blocks || !tails_ok)
+                                        continue;
+                                if ((prefer >= 1 && a->tagSize == b->tagSize) ||
+                                    (prefer >= 2 && a->aadSize == b->aadSize))
+                                        continue;
+                                pair[0] = a;
+                                pair[1] = b;
+                                return 0;
+                        }
+                }
+        }
+        fprintf(stderr, "schedule: no vector pair of kind %d with %zu..%zu blocks\n", (int) kind,
+                min_blocks, max_blocks);
+        return -1;
+}
+
+/**
+ * @brief Submit pairs of jobs that finish together in one packed two-lane step.
+ *
+ * Both jobs have the same number of full blocks, so after the joint cipher both lanes
+ * have less than one block left. Their tails differ (or one is empty), so a mix-up
+ * of the lanes would be visible. Short pairs (below 8 blocks) skip the chunk loop,
+ * long pairs run it first. Each pair is submitted in both lane orders.
+ *
+ * @param [in] mb_mgr  multi-buffer manager
+ * @param [in] ts      test suite context, updated with the results
+ * @param [in] vectors KAT vectors, terminated by an entry without msg
+ */
+static void
+test_snow5g_nca4_pair_finish(IMB_MGR *mb_mgr, struct test_suite_context *ts,
+                             const struct aead_test *vectors)
+{
+        const struct {
+                enum pair_kind kind;
+                size_t min_blocks;
+                size_t max_blocks;
+        } cases[] = { { PAIR_TAILS, 1, 7 },
+                      { PAIR_TAILS, 8, SIZE_MAX },
+                      { PAIR_ZERO_TAIL, 1, 7 },
+                      { PAIR_ZERO_TAIL, 8, SIZE_MAX } };
+        const IMB_CIPHER_DIRECTION dirs[] = { IMB_DIR_ENCRYPT, IMB_DIR_DECRYPT };
+
+        if (!quiet_mode)
+                printf("SNOW5G-NCA4 packed two-lane finish test:\n");
+        for (size_t c = 0; c < DIM(cases); c++) {
+                const struct aead_test *pair[2];
+
+                if (select_pair_vectors(vectors, cases[c].kind, cases[c].min_blocks,
+                                        cases[c].max_blocks, pair) < 0) {
+                        test_suite_update(ts, 0, 1);
+                        continue;
+                }
+                for (int swap = 0; swap < 2; swap++) {
+                        const struct aead_test *sel[2] = { pair[swap], pair[1 - swap] };
+
+                        for (size_t d = 0; d < DIM(dirs); d++)
+                                for (int in_place = 0; in_place < 2; in_place++) {
+                                        if (!quiet_mode)
+                                                printf(".");
+                                        test_snow5g_nca4_schedule(mb_mgr, ts, sel, DIM(sel),
+                                                                  dirs[d], in_place);
+                                }
+                }
+        }
+        if (!quiet_mode)
+                printf("\n");
+}
+
 int
 snow5g_nca4_test(IMB_MGR *p_mgr)
 {
@@ -659,6 +767,7 @@ snow5g_nca4_test(IMB_MGR *p_mgr)
         test_snow5g_nca4_submit_all_vectors(p_mgr, &ts, snow5g_nca4_vectors, IMB_DIR_ENCRYPT, 0);
         test_snow5g_nca4_submit_all_vectors(p_mgr, &ts, snow5g_nca4_vectors, IMB_DIR_DECRYPT, 1);
         test_snow5g_nca4_carry_schedules(p_mgr, &ts, snow5g_nca4_vectors);
+        test_snow5g_nca4_pair_finish(p_mgr, &ts, snow5g_nca4_vectors);
 
         errors += test_suite_end(&ts);
 
