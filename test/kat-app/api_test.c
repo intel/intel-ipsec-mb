@@ -226,7 +226,9 @@ fill_in_job(struct IMB_JOB *job, const IMB_CIPHER_MODE cipher_mode,
                 32, /* IMB_AUTH_HMAC_SHA3_256 */
                 48, /* IMB_AUTH_HMAC_SHA3_384 */
                 64, /* IMB_AUTH_HMAC_SHA3_512 */
-
+                16, /* IMB_AUTH_AES_GMAC_128_VERIFY */
+                16, /* IMB_AUTH_AES_GMAC_192_VERIFY */
+                16, /* IMB_AUTH_AES_GMAC_256_VERIFY */
         };
         static DECLARE_ALIGNED(uint8_t dust_bin[2048], 64);
         static DECLARE_ALIGNED(uint8_t key_bin[2048], 64);
@@ -517,6 +519,9 @@ fill_in_job(struct IMB_JOB *job, const IMB_CIPHER_MODE cipher_mode,
         case IMB_AUTH_AES_GMAC_128:
         case IMB_AUTH_AES_GMAC_192:
         case IMB_AUTH_AES_GMAC_256:
+        case IMB_AUTH_AES_GMAC_128_VERIFY:
+        case IMB_AUTH_AES_GMAC_192_VERIFY:
+        case IMB_AUTH_AES_GMAC_256_VERIFY:
                 job->u.GMAC._key = (struct gcm_key_data *) dust_bin;
                 job->u.GMAC._iv = dust_bin;
                 job->u.GMAC.iv_len_in_bytes = 12;
@@ -1293,7 +1298,7 @@ test_job_invalid_mac_args(struct IMB_MGR *mb_mgr)
                                 if (hash == IMB_AUTH_NULL || hash == IMB_AUTH_PON_CRC_BIP ||
                                     hash == IMB_AUTH_AES_GMAC || hash == IMB_AUTH_AES_GMAC_128 ||
                                     hash == IMB_AUTH_AES_GMAC_192 ||
-                                    hash == IMB_AUTH_AES_GMAC_256 ||
+                                    hash == IMB_AUTH_AES_GMAC_256 || is_hash_verify(hash) ||
                                     hash == IMB_AUTH_CRC32_ETHERNET_FCS ||
                                     hash == IMB_AUTH_CRC32_SCTP ||
                                     hash == IMB_AUTH_CRC32_WIMAX_OFDMA_DATA ||
@@ -1439,6 +1444,9 @@ test_job_invalid_mac_args(struct IMB_MGR *mb_mgr)
                                 case IMB_AUTH_AES_GMAC_128:
                                 case IMB_AUTH_AES_GMAC_192:
                                 case IMB_AUTH_AES_GMAC_256:
+                                case IMB_AUTH_AES_GMAC_128_VERIFY:
+                                case IMB_AUTH_AES_GMAC_192_VERIFY:
+                                case IMB_AUTH_AES_GMAC_256_VERIFY:
                                         job->u.GMAC.iv_len_in_bytes = 0;
                                         break;
                                 default:
@@ -2530,7 +2538,9 @@ submit_reset_check_job(struct IMB_MGR *mb_mgr, IMB_CIPHER_MODE cipher, IMB_CIPHE
                 }
         }
 
-        if (next_job->status != IMB_STATUS_COMPLETED) {
+        /* the expected tag is not set, so verify jobs are expected to mismatch */
+        if (next_job->status != IMB_STATUS_COMPLETED &&
+            !(is_job_verify(next_job) && next_job->status == IMB_STATUS_ERROR)) {
                 printf("Returned job's status is not completed\n");
                 printf("cipher = %d\n", cipher);
                 printf("imb errno = %d (%s)\n", imb_get_errno(mb_mgr),
@@ -3438,6 +3448,16 @@ test_job_verify_api(struct IMB_MGR *mb_mgr)
                                   IMB_KEY_128_BYTES) != 0 ||
             imb_get_errno(mb_mgr) != IMB_ERR_CIPH_MODE) {
                 printf("%s: AEAD burst API accepted IMB_CIPHER_GCM_VERIFY\n", __func__);
+                return 1;
+        }
+        print_progress();
+
+        /* tag verification is not supported by the hash burst API */
+        fill_in_job(&template_job, IMB_CIPHER_NULL, IMB_DIR_ENCRYPT, IMB_AUTH_AES_GMAC_128_VERIFY,
+                    IMB_ORDER_HASH_CIPHER, &chacha_ctx, &gcm_ctx);
+        if (IMB_SUBMIT_HASH_BURST(mb_mgr, &template_job, 1, IMB_AUTH_AES_GMAC_128_VERIFY) != 0 ||
+            imb_get_errno(mb_mgr) != IMB_ERR_HASH_ALGO) {
+                printf("%s: hash burst API accepted IMB_AUTH_AES_GMAC_128_VERIFY\n", __func__);
                 return 1;
         }
         print_progress();

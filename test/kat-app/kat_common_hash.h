@@ -12,6 +12,7 @@
 
 #include <intel-ipsec-mb.h>
 #include "mac_test.h"
+#include "utils.h"
 
 /**
  * @brief Set algorithm-specific job fields.
@@ -39,6 +40,8 @@ struct kat_hash_job_ops {
         IMB_HASH_ALG hash_alg;
         /* Optional allocation size for the authentication tag buffer. */
         size_t tag_alloc_size;
+        /* Library tag verification mode. */
+        enum test_verify_mode verify;
 };
 
 /**

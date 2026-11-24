@@ -179,7 +179,7 @@ check_zerolen_job(const char *name, const char *variant, const IMB_JOB *job, con
 {
         if (zero_len_ok) {
                 /* verify jobs compare against a zeroed expected tag */
-                if (job != NULL && job->status == IMB_STATUS_ERROR && is_verify(job->cipher_mode))
+                if (job != NULL && job->status == IMB_STATUS_ERROR && is_job_verify(job))
                         return 0;
                 if (job == NULL || job->status != IMB_STATUS_COMPLETED) {
                         printf("  FAIL: %s%s zero length job not completed by CHECKED API "
@@ -533,6 +533,9 @@ static const struct hash_test_vec hash_tests[] = {
         { "AES-GMAC-128", IMB_AUTH_AES_GMAC_128, 16, HASH_GMAC, 1 },
         { "AES-GMAC-192", IMB_AUTH_AES_GMAC_192, 16, HASH_GMAC, 1 },
         { "AES-GMAC-256", IMB_AUTH_AES_GMAC_256, 16, HASH_GMAC, 1 },
+        { "AES-GMAC-128-VERIFY", IMB_AUTH_AES_GMAC_128_VERIFY, 16, HASH_GMAC, 1 },
+        { "AES-GMAC-192-VERIFY", IMB_AUTH_AES_GMAC_192_VERIFY, 16, HASH_GMAC, 1 },
+        { "AES-GMAC-256-VERIFY", IMB_AUTH_AES_GMAC_256_VERIFY, 16, HASH_GMAC, 1 },
         /* GHASH */
         { "GHASH", IMB_AUTH_GHASH, 16, HASH_GHASH, 1 },
         /* POLY1305 */

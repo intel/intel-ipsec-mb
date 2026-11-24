@@ -118,7 +118,7 @@ fill_keys(IMB_MGR *mb_mgr, struct cipher_auth_keys *keys, const uint8_t *ciph_ke
                 const int pattern_auth_key = pattern->auth_key;
                 const int pattern_cipher_key = pattern->cipher_key;
 
-                switch (params->hash_alg) {
+                switch (hash_verify_base(params->hash_alg)) {
                 case IMB_AUTH_AES_XCBC:
                         nosimd_memset(k1_expanded, pattern_auth_key, sizeof(keys->k1_expanded));
                         nosimd_memset(k2, pattern_auth_key, sizeof(keys->k2));
@@ -260,7 +260,7 @@ fill_keys(IMB_MGR *mb_mgr, struct cipher_auth_keys *keys, const uint8_t *ciph_ke
                 return 0;
         }
 
-        switch (params->hash_alg) {
+        switch (hash_verify_base(params->hash_alg)) {
         case IMB_AUTH_AES_XCBC:
                 IMB_AES_XCBC_KEYEXP(mb_mgr, auth_key, k1_expanded, k2, k3);
                 break;
@@ -590,7 +590,7 @@ fill_job(IMB_JOB *job, const struct params_s *params, uint8_t *buf, uint8_t *dig
         job->hash_start_src_offset_in_bytes = offset;
 
         job->hash_alg = params->hash_alg;
-        switch (params->hash_alg) {
+        switch (hash_verify_base(params->hash_alg)) {
         case IMB_AUTH_AES_XCBC:
                 job->u.XCBC._k1_expanded = k1_expanded;
                 job->u.XCBC._k2 = k2;

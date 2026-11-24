@@ -234,6 +234,9 @@ fill_additional_hash_data(struct IMB_JOB *job, void *buff, uint64_t buffsize)
         case IMB_AUTH_AES_GMAC_128:
         case IMB_AUTH_AES_GMAC_192:
         case IMB_AUTH_AES_GMAC_256:
+        case IMB_AUTH_AES_GMAC_128_VERIFY:
+        case IMB_AUTH_AES_GMAC_192_VERIFY:
+        case IMB_AUTH_AES_GMAC_256_VERIFY:
                 if (job->u.GMAC._key != NULL)
                         job->u.GMAC._key = buff;
                 if (job->u.GMAC._iv != NULL)

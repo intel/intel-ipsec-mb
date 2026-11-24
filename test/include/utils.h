@@ -138,6 +138,56 @@ is_verify(const IMB_CIPHER_MODE cipher_mode)
 }
 
 /**
+ * @brief Maps a hash algorithm with tag verification to its base algorithm
+ *
+ * @param hash_alg hash algorithm
+ *
+ * @return base hash algorithm, or \a hash_alg if it is not a verify algorithm
+ */
+static inline IMB_HASH_ALG
+hash_verify_base(const IMB_HASH_ALG hash_alg)
+{
+        switch (hash_alg) {
+        case IMB_AUTH_AES_GMAC_128_VERIFY:
+                return IMB_AUTH_AES_GMAC_128;
+        case IMB_AUTH_AES_GMAC_192_VERIFY:
+                return IMB_AUTH_AES_GMAC_192;
+        case IMB_AUTH_AES_GMAC_256_VERIFY:
+                return IMB_AUTH_AES_GMAC_256;
+        default:
+                return hash_alg;
+        }
+}
+
+/**
+ * @brief Checks if a hash algorithm requests library tag verification
+ *
+ * @param hash_alg hash algorithm
+ *
+ * @retval 1 tag verification requested
+ * @retval 0 otherwise
+ */
+static inline int
+is_hash_verify(const IMB_HASH_ALG hash_alg)
+{
+        return hash_verify_base(hash_alg) != hash_alg;
+}
+
+/**
+ * @brief Checks if a job requests library tag verification
+ *
+ * @param job pointer to job
+ *
+ * @retval 1 tag verification requested
+ * @retval 0 otherwise
+ */
+static inline int
+is_job_verify(const IMB_JOB *job)
+{
+        return is_verify(job->cipher_mode) || is_hash_verify(job->hash_alg);
+}
+
+/**
  * @brief Library tag verification test modes
  */
 enum test_verify_mode {
@@ -192,6 +242,12 @@ test_verify_job_setup(struct IMB_JOB *job, const void *exp_tag, const size_t tag
         }
         if (job->cipher_mode == IMB_CIPHER_GCM)
                 job->cipher_mode = IMB_CIPHER_GCM_VERIFY;
+        else if (job->hash_alg == IMB_AUTH_AES_GMAC_128)
+                job->hash_alg = IMB_AUTH_AES_GMAC_128_VERIFY;
+        else if (job->hash_alg == IMB_AUTH_AES_GMAC_192)
+                job->hash_alg = IMB_AUTH_AES_GMAC_192_VERIFY;
+        else if (job->hash_alg == IMB_AUTH_AES_GMAC_256)
+                job->hash_alg = IMB_AUTH_AES_GMAC_256_VERIFY;
 }
 
 /**
@@ -213,7 +269,7 @@ test_verify_job_check(const struct IMB_JOB *job, const void *exp_tag, const size
         const uint8_t *tag = job->auth_tag_input;
         const uint8_t *exp = (const uint8_t *) exp_tag;
 
-        if (!is_verify(job->cipher_mode))
+        if (!is_job_verify(job))
                 return -1;
 
         if (mode == TEST_VERIFY_PASS) {

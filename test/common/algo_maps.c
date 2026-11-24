@@ -105,6 +105,12 @@ const struct str_value_mapping hash_algo_str_map[] = {
         { .name = "AES-GMAC-128", .values.job_params = { .hash_alg = IMB_AUTH_AES_GMAC_128 } },
         { .name = "AES-GMAC-192", .values.job_params = { .hash_alg = IMB_AUTH_AES_GMAC_192 } },
         { .name = "AES-GMAC-256", .values.job_params = { .hash_alg = IMB_AUTH_AES_GMAC_256 } },
+        { .name = "AES-GMAC-128-VERIFY",
+          .values.job_params = { .hash_alg = IMB_AUTH_AES_GMAC_128_VERIFY } },
+        { .name = "AES-GMAC-192-VERIFY",
+          .values.job_params = { .hash_alg = IMB_AUTH_AES_GMAC_192_VERIFY } },
+        { .name = "AES-GMAC-256-VERIFY",
+          .values.job_params = { .hash_alg = IMB_AUTH_AES_GMAC_256_VERIFY } },
         { .name = "AES-CMAC-256", .values.job_params = { .hash_alg = IMB_AUTH_AES_CMAC_256 } },
         { .name = "POLY1305", .values.job_params = { .hash_alg = IMB_AUTH_POLY1305 } },
         { .name = "GHASH", .values.job_params = { .hash_alg = IMB_AUTH_GHASH } },
@@ -256,6 +262,9 @@ const uint8_t auth_tag_len_bytes[] = {
         32,                        /* IMB_AUTH_HMAC_SHA3_256 */
         48,                        /* IMB_AUTH_HMAC_SHA3_384 */
         64,                        /* IMB_AUTH_HMAC_SHA3_512 */
+        16,                        /* IMB_AUTH_AES_GMAC_128_VERIFY */
+        16,                        /* IMB_AUTH_AES_GMAC_192_VERIFY */
+        16,                        /* IMB_AUTH_AES_GMAC_256_VERIFY */
 };
 
 /* Minimum, maximum and step values of key sizes */

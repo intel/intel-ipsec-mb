@@ -236,6 +236,12 @@ misc_hash_alg_to_str(const IMB_HASH_ALG mode)
                 return "aes-gmac-192";
         case IMB_AUTH_AES_GMAC_256:
                 return "aes-gmac-256";
+        case IMB_AUTH_AES_GMAC_128_VERIFY:
+                return "aes-gmac-128-verify";
+        case IMB_AUTH_AES_GMAC_192_VERIFY:
+                return "aes-gmac-192-verify";
+        case IMB_AUTH_AES_GMAC_256_VERIFY:
+                return "aes-gmac-256-verify";
         case IMB_AUTH_AES_CMAC_256:
                 return "aes-cmac-256";
         case IMB_AUTH_POLY1305:

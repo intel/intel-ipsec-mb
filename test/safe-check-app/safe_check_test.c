@@ -762,7 +762,7 @@ post_job(IMB_MGR *mgr, const IMB_JOB *job, unsigned *num_processed_jobs)
 
         /* the expected tag is not set, so verify jobs are expected to mismatch */
         if (job->status != IMB_STATUS_COMPLETED &&
-            !(is_verify(job->cipher_mode) && job->status == IMB_STATUS_ERROR &&
+            !(is_job_verify(job) && job->status == IMB_STATUS_ERROR &&
               (errc == 0 || errc == IMB_ERR_JOB_AUTH_VERIFY_FAILED))) {
                 fprintf(stderr,
                         "failed job, status:%d, "

@@ -193,7 +193,7 @@ record_failure(const char *algo, const IMB_ARCH arch, const char *stage, const u
 static int
 is_job_status_ok(const IMB_JOB *job)
 {
-        if (is_verify(job->cipher_mode))
+        if (is_job_verify(job))
                 return job->status == IMB_STATUS_ERROR;
         return job->status == IMB_STATUS_COMPLETED;
 }

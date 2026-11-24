@@ -69,9 +69,13 @@ kat_hash_job_init(struct IMB_JOB *job, const void *src, const size_t msg_len, co
 }
 
 static int
-kat_hash_job_check(const struct IMB_JOB *job, const struct mac_test *vec)
+kat_hash_job_check(const struct IMB_JOB *job, const struct mac_test *vec,
+                   const struct kat_hash_job_ops *ops, const int err)
 {
         const size_t tag_size = vec->tagSize / 8;
+
+        if (ops->verify != TEST_VERIFY_NONE)
+                return test_verify_job_check(job, vec->tag, tag_size, ops->verify, 0, err);
 
         if (job->status != IMB_STATUS_COMPLETED)
                 return -1;
@@ -114,17 +118,18 @@ kat_job_prepare_hash(struct IMB_MGR *mb_mgr, struct IMB_JOB *job, const struct m
                 kat_hash_job_cleanup(job, ops);
                 return -1;
         }
+        test_verify_job_setup(job, vec->tag, tag_size, ops->verify);
 
         return 0;
 }
 
 static int
 kat_job_process_hash(struct IMB_JOB *job, const struct mac_test *const *vec_tab,
-                     const uint32_t vec_tab_num, const struct kat_hash_job_ops *ops)
+                     const uint32_t vec_tab_num, const struct kat_hash_job_ops *ops, const int err)
 {
         const uint32_t vec_idx = (uint32_t) (uintptr_t) job->user_data2;
         const struct mac_test *vec = kat_hash_get_vec(vec_tab, vec_tab_num, vec_idx);
-        const int ret = kat_hash_job_check(job, vec);
+        const int ret = kat_hash_job_check(job, vec, ops, err);
 
         /* Returned jobs are consumed here regardless of pass/fail status. */
         kat_hash_job_cleanup(job, ops);
@@ -171,14 +176,15 @@ kat_hash_test_submit_flush(struct IMB_MGR *mb_mgr, const struct mac_test *const 
                 job = IMB_SUBMIT_JOB(mb_mgr);
                 if (job != NULL) {
                         jobs_rx++;
-                        if (kat_job_process_hash(job, vec_tab, vec_tab_num, ops) < 0)
+                        if (kat_job_process_hash(job, vec_tab, vec_tab_num, ops,
+                                                 imb_get_errno(mb_mgr)) < 0)
                                 goto end;
                 }
         }
 
         while ((job = IMB_FLUSH_JOB(mb_mgr)) != NULL) {
                 jobs_rx++;
-                if (kat_job_process_hash(job, vec_tab, vec_tab_num, ops) < 0)
+                if (kat_job_process_hash(job, vec_tab, vec_tab_num, ops, imb_get_errno(mb_mgr)) < 0)
                         goto end;
         }
 
@@ -232,7 +238,7 @@ kat_hash_test_burst(struct IMB_MGR *mb_mgr, const struct mac_test *const *vec_ta
         }
 
         completed_jobs = IMB_SUBMIT_BURST(mb_mgr, num_jobs, jobs);
-        if (imb_get_errno(mb_mgr) != 0) {
+        if (ops->verify == TEST_VERIFY_NONE && imb_get_errno(mb_mgr) != 0) {
                 printf("submit_burst error %d : '%s'\n", imb_get_errno(mb_mgr),
                        imb_get_strerror(imb_get_errno(mb_mgr)));
                 goto end;
@@ -241,7 +247,8 @@ kat_hash_test_burst(struct IMB_MGR *mb_mgr, const struct mac_test *const *vec_ta
         while (jobs_rx < num_jobs) {
                 for (uint32_t i = 0; i < completed_jobs; i++) {
                         job = jobs[i];
-                        if (kat_job_process_hash(job, vec_tab, vec_tab_num, ops) < 0)
+                        if (kat_job_process_hash(job, vec_tab, vec_tab_num, ops,
+                                                 imb_get_errno(mb_mgr)) < 0)
                                 goto end;
                         jobs_rx++;
                 }
@@ -310,7 +317,8 @@ kat_hash_test_hash_burst(struct IMB_MGR *mb_mgr, const struct mac_test *const *v
         }
 
         for (uint32_t i = 0; i < num_jobs; i++)
-                if (kat_job_process_hash(&jobs[i], vec_tab, vec_tab_num, ops) < 0)
+                if (kat_job_process_hash(&jobs[i], vec_tab, vec_tab_num, ops,
+                                         imb_get_errno(mb_mgr)) < 0)
                         goto end;
         ret = 0;
 

@@ -764,7 +764,7 @@ run_test(const IMB_ARCH enc_arch, const IMB_ARCH dec_arch, struct params_s *para
                         if (!is_valid_combination(c_mode, hash_alg))
                                 continue;
                         /* tag verification needs an expected tag, not a computed one */
-                        if (is_verify(c_mode))
+                        if (is_verify(c_mode) || is_hash_verify(hash_alg))
                                 continue;
 
                         params->hash_alg = hash_alg;
