@@ -983,21 +983,29 @@ mksection .text
 
         ; Calculate LFSR feedback (S_16)
 
-        ; In Init mode, W is added to the S_16 calculation
+        ; The terms are summed as a tree with lazy reduction (ADD_MOD31_LAZY,
+        ; results in [0, 2^31 - 1]). s15 (s16 of the previous round) is added
+        ; last with the canonical addition, so only that rotation and one
+        ; addition depend on the previous round, and s16 is in [1, 2^31 - 1].
+        ROT_MOD31 %%LFSR_4, %%ZTMP, %%MASK_31, 20       ; 2^20 * s4
+        ROT_MOD31 %%LFSR_10, %%ZTMP, %%MASK_31, 21      ; 2^21 * s10
+        ROT_MOD31 %%LFSR_13, %%ZTMP, %%MASK_31, 17      ; 2^17 * s13
 %ifidn %%MODE, init
-        ADD_MOD31 %%W, %%LFSR_0, %%MASK_31
+        ; In Init mode, W (W >> 1 from the caller) is added to the S_16 calculation
+        ADD_MOD31_LAZY %%W, %%LFSR_0, %%ZTMP, %%MASK_31         ; W + s0
+        ROT_MOD31 %%LFSR_0, %%ZTMP, %%MASK_31, 8                ; 2^8 * s0
+        ADD_MOD31_LAZY %%LFSR_0, %%LFSR_4, %%ZTMP, %%MASK_31    ; 2^8*s0 + 2^20*s4
+        ADD_MOD31_LAZY %%LFSR_10, %%LFSR_13, %%ZTMP, %%MASK_31  ; 2^21*s10 + 2^17*s13
+        ADD_MOD31_LAZY %%W, %%LFSR_0, %%ZTMP, %%MASK_31
+        ADD_MOD31_LAZY %%W, %%LFSR_10, %%ZTMP, %%MASK_31
 %else
-        vmovdqa64 %%W, %%LFSR_0
+        ROT_MOD31_TO %%W, %%LFSR_0, %%ZTMP, %%MASK_31, 8        ; 2^8 * s0
+        ADD_MOD31_LAZY %%W, %%LFSR_0, %%ZTMP, %%MASK_31         ; + s0
+        ADD_MOD31_LAZY %%LFSR_4, %%LFSR_10, %%ZTMP, %%MASK_31   ; 2^20*s4 + 2^21*s10
+        ADD_MOD31_LAZY %%W, %%LFSR_4, %%ZTMP, %%MASK_31
+        ADD_MOD31_LAZY %%W, %%LFSR_13, %%ZTMP, %%MASK_31        ; + 2^17*s13
 %endif
-        ROT_MOD31 %%LFSR_0, %%ZTMP, %%MASK_31, 8
-        ADD_MOD31 %%W, %%LFSR_0, %%MASK_31
-        ROT_MOD31 %%LFSR_4, %%ZTMP, %%MASK_31, 20
-        ADD_MOD31 %%W, %%LFSR_4, %%MASK_31
-        ROT_MOD31 %%LFSR_10, %%ZTMP, %%MASK_31, 21
-        ADD_MOD31 %%W, %%LFSR_10, %%MASK_31
-        ROT_MOD31 %%LFSR_13, %%ZTMP, %%MASK_31, 17
-        ADD_MOD31 %%W, %%LFSR_13, %%MASK_31
-        ROT_MOD31 %%LFSR_15, %%ZTMP, %%MASK_31, 15
+        ROT_MOD31 %%LFSR_15, %%ZTMP, %%MASK_31, 15      ; 2^15 * s15
         ADD_MOD31 %%W, %%LFSR_15, %%MASK_31
 
         ; LFSR_S16 = (LFSR_S15++) = eax
