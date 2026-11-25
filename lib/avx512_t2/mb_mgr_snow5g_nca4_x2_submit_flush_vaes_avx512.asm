@@ -928,6 +928,19 @@ align_loop
 %endmacro
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Reduce the unreduced packed sums of NCA4_POLYVAL_ROUND_X2 to the accumulator.
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+%macro NCA4_POLYVAL_REDUCE_X2 4
+%define %%ACC     %1  ;; [out] ymm: reduced packed accumulator
+%define %%LO      %2  ;; [in] ymm: unreduced low sum
+%define %%HI      %3  ;; [in] ymm: unreduced high sum
+%define %%TMP     %4  ;; [clobbered] ymm: scratch
+        vpclmulqdq      %%ACC, %%LO, [rel polyval_poly_avx512], 0x10
+        vpshufd         %%TMP, %%LO, 01001110b
+        vpternlogq      %%ACC, %%HI, %%TMP, 0x96
+%endmacro
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Fused 2-lane cipher + hash for N full 16B blocks (any N, 0 included).  Each
 ;; 8-block chunk is ciphered and hashed in one pass: the ciphertext of round r stays
 ;; in a packed ymm [lane 0 | lane 1] and is multiplied by the packed key power of
@@ -943,13 +956,23 @@ align_loop
 ;; halves were built at bring-up (NCA4_INIT_BOTH_LANES / NCA4_INIT_OVERLAP_CIPHER).
 ;; msg_len is fixed and bytes_processed only grows, so this holds for carried lanes.
 ;; COUNTER must be a multiple of 128 on entry (it ends each chunk).
-;; N & 7 leftover blocks (and all of N < 8) use a 1-way packed fold.
+;; The N & 7 leftover blocks (all N blocks if N < 8) are ciphered one round at a time with
+;; the ciphertext kept in a register and hashed unreduced, in groups with one reduction:
+;;   table (both lanes msg_len >= NCA4_JOINT_MIN_BYTES): one group, block i of n is
+;;     multiplied by HK^(n-i) (table entry 8-n+i), the accumulator joins block 0;
+;;   no table: groups of 2, (ACC ^ b0) * HK^2 + b1 * HK^1 (HK^2/KK^2 computed once and
+;;     stored with HK^1/KK^1 as table entries 6 and 7, the values a built table holds there),
+;;     with a single leading block (ACC ^ b) * HK^1 when the count is odd.
+;; The table exists for every lane with msg_len >= NCA4_JOINT_MIN_BYTES: it is built at
+;; bring-up for both lanes if either has that length (NCA4_INIT_BOTH_LANES), or for the fresh
+;; lane (NCA4_INIT_OVERLAP_CIPHER) when it has that length; a carried lane keeps its half.
+;; So after a chunk, or when both msg_len >= NCA4_JOINT_MIN_BYTES, both halves are valid.
 ;; Pre: packed accumulator in memory (polyval_acc, lane 0 | lane 1).
 ;; [in]  %%NBLK = full 16B block count
 ;; [out] packed accumulator advanced %%NBLK and stored; %%COUNTER = %%NBLK*16
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 %macro NCA4_CIPHER_HASH8_BOTH_X2_JOINT 31
-%define %%NBLK        %1  ;; [in] gp: number of full 16-byte blocks
+%define %%NBLK        %1  ;; [in, clobbered] gp: number of full 16-byte blocks (group counter of the leftover blocks)
 %define %%NCHUNK      %2  ;; [clobbered] gp: number of 8-block chunks (%%NBLK / 8)
 %define %%COUNTER     %3  ;; [in/out] gp: byte-offset counter (multiple of 128 on entry)
 %define %%SRC0        %4  ;; [in] gp: lane 0 src pointer
@@ -995,7 +1018,7 @@ align_loop
 
         mov     %%NCHUNK, %%NBLK
         shr     %%NCHUNK, 3             ;; %%NCHUNK = full 8-block (128B) chunks
-        jz      %%j8_remainder          ;; nblk < 8 -> 1-way only
+        jz      %%j8_remainder          ;; nblk < 8 -> leftover blocks only
 
         vpxorq          %%YTMP10, %%YTMP10, %%YTMP10
         vpxorq          %%YTMP11, %%YTMP11, %%YTMP11
@@ -1040,45 +1063,98 @@ align_loop
         jnz     %%j8_pair_loop
 
         ;; One reduction per chunk; its result is the next chunk's accumulator.
-        vpclmulqdq      %%ACC, %%YTMP10, [rel polyval_poly_avx512], 0x10
-        vpshufd         %%YTMP12, %%YTMP10, 01001110b
-        vpternlogq      %%ACC, %%YTMP11, %%YTMP12, 0x96
+        NCA4_POLYVAL_REDUCE_X2 %%ACC, %%YTMP10, %%YTMP11, %%YTMP12
         vpxorq          %%YTMP10, %%YTMP10, %%YTMP10
         vpxorq          %%YTMP11, %%YTMP11, %%YTMP11
         lea     %%KPTR, [p_state + _snow5g_nca4_hkp]
         sub     %%NCHUNK, 1
         jnz     %%j8_pair_loop
 
-%define %%NBLK_TMP  %%NCHUNK ;; leftover blocks below
+%define %%NBLK_TMP  %%NCHUNK ;; leftover blocks (0..7) below
         mov     %%NBLK_TMP, %%NBLK
-        and     %%NBLK_TMP, 7                  ;; leftover blocks (0..7)
-        jmp     %%j8_fold_remainder
+        and     %%NBLK_TMP, 7
+        jz      %%joint_hash_done
+        jmp     %%j8_have_table        ;; chunks ran, so the key table exists
 
 align_label
 %%j8_remainder:
+        vpxorq          %%YTMP10, %%YTMP10, %%YTMP10
+        vpxorq          %%YTMP11, %%YTMP11, %%YTMP11
         mov     %%NBLK_TMP, %%NBLK
+        ;; Without chunks the table exists iff BOTH lanes have msg_len >= NCA4_JOINT_MIN_BYTES
+        ;; (see the header).
+        mov     %%KPTR, [p_state + _snow5g_nca4_msg_len + 0]
+        cmp     %%KPTR, NCA4_JOINT_MIN_BYTES
+        jb      %%j8_no_table
+        cmp     qword [p_state + _snow5g_nca4_msg_len + 8], NCA4_JOINT_MIN_BYTES
+        jae     %%j8_have_table
 
 align_label
-%%j8_fold_remainder:
-        ;; Rebuild packed HK^1/KK^1: %%NBLK < 8 skips setup; chunk hashing overwrites them.
+%%j8_no_table:
+        ;; No table: packed HK^1/KK^1 from HQP and HK^2/KK^2, stored as table entries 6 and 7
+        ;; (the same values the table holds there, so a lane that has a table is unaffected).
+        ;; Groups of 2 blocks: (ACC ^ b0) * HK^2 + b1 * HK^1, a single leading block
+        ;; (odd count) is (ACC ^ b) * HK^1.
         vmovdqu64       XWORD(%%YTMP7), [p_state + _snow5g_nca4_hqp]
         vinserti32x4    %%YTMP7, %%YTMP7, [p_state + _snow5g_nca4_hqp + 1*NCA4_HQP_SIZE], 1
         HASHKEY_K_PRECOMPUTE %%YTMP8, %%YTMP7, %%YTMP0
+        vmovdqa64       %%YTMP2, %%YTMP7
+        HASH_MUL2       %%YTMP2, %%YTMP7, %%YTMP8, %%YTMP10, %%YTMP11, %%YTMP12, %%YTMP13
+        HASHKEY_K_PRECOMPUTE %%YTMP9, %%YTMP2, %%YTMP0
+        vmovdqu64       [p_state + _snow5g_nca4_hkp + 6*32], %%YTMP2
+        vmovdqu64       [p_state + _snow5g_nca4_hkp + NCA4_HKP_KK + 6*32], %%YTMP9
+        vmovdqu64       [p_state + _snow5g_nca4_hkp + 7*32], %%YTMP7
+        vmovdqu64       [p_state + _snow5g_nca4_hkp + NCA4_HKP_KK + 7*32], %%YTMP8
+        vpxorq          %%YTMP10, %%YTMP10, %%YTMP10
+        vpxorq          %%YTMP11, %%YTMP11, %%YTMP11
+        mov     DWORD(%%NBLK), 2
+        bt      DWORD(%%NBLK_TMP), 0
+        sbb     DWORD(%%NBLK), 0       ;; first group: 2 blocks, or 1 if the count is odd
+        jmp     %%j8_set_kptr
 
-        test    DWORD(%%NBLK_TMP), DWORD(%%NBLK_TMP)
-        jz      %%joint_hash_done
+align_label
+%%j8_have_table:
+        ;; The leftover blocks are one group, multiplied by HK^n .. HK^1 (table entries
+        ;; 8-n .. 7) and reduced once.
+        mov     DWORD(%%NBLK), DWORD(%%NBLK_TMP)
+
+align_label
+%%j8_set_kptr:
+        ;; %%NBLK = blocks of the current group; %%KPTR -> entry 8 - group size.
+        mov     DWORD(%%KPTR), DWORD(%%NBLK)
+        shl     DWORD(%%KPTR), 5
+        neg     %%KPTR
+        lea     %%KPTR, [p_state + %%KPTR + _snow5g_nca4_hkp + 8*32]
 align_loop
 %%joint_hash_loop:
-        NCA4_CIPHER_LANE_PAIR_R3X %%FSM_R1, %%FSM_R2, %%FSM_R3, \
-                %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, \
-                %%YTMP1, %%YTMP2, %%SRC0, %%DST0, %%SRC1, %%DST1, %%COUNTER, \
-                %%YTMP4, %%YTMP5, %%YZERO, %%YTMP12
-        vmovdqu64       XWORD(%%YTMP9), [%%DST0 + %%COUNTER]
-        vinserti32x4    %%YTMP9, %%YTMP9, [%%DST1 + %%COUNTER], 1
-        vpxorq          %%ACC, %%ACC, %%YTMP9
-        HASH_MUL2       %%ACC, %%YTMP7, %%YTMP8, \
-                %%YTMP10, %%YTMP11, %%YTMP12, %%YTMP13
+        ;; Round: packed ciphertext stays in a register (no reload from dst).
+        vpaddw          %%YTMP0, %%LFSR_B_HDQ, %%FSM_R1
+        vpxord          %%YTMP0, %%YTMP0, %%FSM_R2
+        vmovdqu32       XWORD(%%YTMP1), [%%SRC0 + %%COUNTER]
+        vinserti32x4    %%YTMP1, %%YTMP1, [%%SRC1 + %%COUNTER], 1
+        vpxord          %%YTMP1, %%YTMP1, %%YTMP0
+        vmovdqu32       [%%DST0 + %%COUNTER], XWORD(%%YTMP1)
+        vextracti32x4   [%%DST1 + %%COUNTER], %%YTMP1, 1
+        vpaddw          %%YTMP12, %%FSM_R3, %%FSM_R2   ;; T = R3X + R2 (sigma input), before the LFSR update
+        SNOW5G_LFSR_UPDATE %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, %%YTMP4, %%YTMP5, none, none, %%YTMP0, %%YTMP3
+        SNOW5G_FSM_CLOCK_2_R3X %%FSM_R1, %%FSM_R2, %%FSM_R3, %%YTMP4, %%YZERO, %%YTMP12
+        ;; The accumulator joins the first block of a group (it is zero afterwards).
+        vpxorq          %%YTMP1, %%YTMP1, %%ACC
+        vpxorq          %%ACC, %%ACC, %%ACC
+        NCA4_POLYVAL_ROUND_X2 %%YTMP1, %%KPTR, 0, %%YTMP10, %%YTMP11, \
+                %%YTMP6, %%YTMP7, %%YTMP8, %%YTMP9
+        add     %%KPTR, 32
         add     %%COUNTER, 16
+        dec     DWORD(%%NBLK)
+        jnz     %%j8_same_group
+        ;; Group end: one reduction; the next group (no-table case) is a pair.
+        NCA4_POLYVAL_REDUCE_X2 %%ACC, %%YTMP10, %%YTMP11, %%YTMP12
+        vpxorq          %%YTMP10, %%YTMP10, %%YTMP10
+        vpxorq          %%YTMP11, %%YTMP11, %%YTMP11
+        mov     DWORD(%%NBLK), 2
+        sub     %%KPTR, 2*32
+align_label
+%%j8_same_group:
         dec     DWORD(%%NBLK_TMP)
         jnz     %%joint_hash_loop
 align_label
@@ -1318,8 +1394,9 @@ align_label
         kxorq   %%MASK_CIPHER_K, %%MASK_CIPHER_K, %%MASK_CIPHER_K
 
 %ifidn %%DIR, ENCRYPT
-        ;; Encrypt: fuse the cipher with an 8-way batched POLYVAL
-        ;; the (nblk & 7) leftover blocks fall back to a 1-way packed fold internally.
+        ;; Encrypt: fuse the cipher with an 8-way batched POLYVAL; the (nblk & 7) leftover
+        ;; blocks are hashed from the ciphertext register in groups with one reduction each
+        ;; (see the macro header).
         NCA4_CIPHER_HASH8_BOTH_X2_JOINT %%NBLK_GP, r11, %%COUNTER_GP, \
                 %%SRC0_GP, %%DST0_GP, %%SRC1_GP, %%DST1_GP, %%HK_PTR_GP, \
                 %%FSM_R1, %%FSM_R2, %%FSM_R3, %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, \
