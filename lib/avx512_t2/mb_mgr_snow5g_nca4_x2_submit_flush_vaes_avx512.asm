@@ -341,13 +341,13 @@ align_label
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;
-;; Single-lane cipher round (XMM): 16B keystream, XOR %%SRC->%%DST, clock FSM/LFSR.
+;; Single-lane cipher round with the R3X convention (see SNOW5G_FSM_CLOCK_2_R3X):
+;; %%FSM_R3X = R3 ^ A_HDQ for the whole loop.
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;
-%macro NCA4_CIPHER_ROUND_X1 14
+%macro NCA4_CIPHER_ROUND_X1_R3X 16
 %define %%FSM_R1        %1      ;; [in/out] xmm: FSM R1
 %define %%FSM_R2        %2      ;; [in/out] xmm: FSM R2
-%define %%FSM_R3        %3      ;; [in/out] xmm: FSM R3
+%define %%FSM_R3X       %3      ;; [in/out] xmm: R3 ^ A_HDQ
 %define %%LFSR_A_LDQ    %4      ;; [in/out] xmm: LFSR A low dqword
 %define %%LFSR_A_HDQ    %5      ;; [in/out] xmm: LFSR A high dqword
 %define %%LFSR_B_LDQ    %6      ;; [in/out] xmm: LFSR B low dqword
@@ -359,6 +359,8 @@ align_label
 %define %%T1            %12     ;; [clobbered] xmm scratch
 %define %%T2            %13     ;; [clobbered] xmm scratch
 %define %%T3            %14     ;; [clobbered] xmm scratch
+%define %%TF            %15     ;; [clobbered] xmm scratch
+%define %%ZERO          %16     ;; [in] xmm: all zero
 
         ;; Keystream = (%%LFSR_B_HDQ + %%FSM_R1) XOR %%FSM_R2.
         vpaddw          %%T0, %%LFSR_B_HDQ, %%FSM_R1
@@ -369,16 +371,17 @@ align_label
         vpxord          %%T1, %%T0, %%T1
         vmovdqu32       [%%DST + %%OFF], %%T1
 
-        ;; Clock FSM and update LFSR (cipher phase: no keystream feedback)
-        SNOW5G_FSM_CLOCK_2 %%FSM_R1, %%FSM_R2, %%FSM_R3, %%LFSR_A_HDQ, %%T0, %%T1
+        ;; Clock FSM (R3X form) around the LFSR update (cipher phase: no keystream feedback)
+        vpaddw          %%TF, %%FSM_R3X, %%FSM_R2   ;; T = R3X + R2 (sigma input), before the LFSR update
         SNOW5G_LFSR_UPDATE %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, \
                 %%T2, %%T3, none, none, %%T0, %%T1
+        SNOW5G_FSM_CLOCK_2_R3X %%FSM_R1, %%FSM_R2, %%FSM_R3X, %%T2, %%ZERO, %%TF
         add     %%OFF, 16
 %endmacro
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;
-;; Single-lane cipher tail round: like NCA4_CIPHER_ROUND_X1 but masked
+;; Single-lane cipher tail round: like NCA4_CIPHER_ROUND_X1_R3X (with true R3) but masked
 ;; load/store for the final partial block using %%MASK_TAIL_K; does not advance %%OFF.
 ;; %%CT_OUT, unless 'none', receives the tail ciphertext with the bytes beyond the
 ;; tail zeroed (the zero-padded block to hash), so it need not be reloaded from dst.
@@ -945,7 +948,7 @@ align_loop
 ;; [in]  %%NBLK = full 16B block count
 ;; [out] packed accumulator advanced %%NBLK and stored; %%COUNTER = %%NBLK*16
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-%macro NCA4_CIPHER_HASH8_BOTH_X2_JOINT 30
+%macro NCA4_CIPHER_HASH8_BOTH_X2_JOINT 31
 %define %%NBLK        %1  ;; [in] gp: number of full 16-byte blocks
 %define %%NCHUNK      %2  ;; [clobbered] gp: number of 8-block chunks (%%NBLK / 8)
 %define %%COUNTER     %3  ;; [in/out] gp: byte-offset counter (multiple of 128 on entry)
@@ -976,9 +979,15 @@ align_loop
 %define %%YTMP11      %28 ;; [clobbered] ymm: unreduced high sum
 %define %%YTMP12      %29 ;; [clobbered] ymm: reduction scratch
 %define %%YTMP13      %30 ;; [clobbered] ymm: even-round ciphertext XOR accumulator / remainder scratch
+%define %%YZERO       %31 ;; [clobbered] ymm: all-zero AES round key for the FSM R2 update
 
         test    DWORD(%%NBLK), DWORD(%%NBLK)
         jz      %%j8_done
+
+        ;; The cipher loops carry R3X = R3 ^ A_HDQ (SNOW5G_FSM_CLOCK_2_R3X); convert here
+        ;; and back at %%joint_hash_done, the only way out of the loops.
+        vpxorq          %%FSM_R3, %%FSM_R3, %%LFSR_A_HDQ
+        vpxorq          %%YZERO, %%YZERO, %%YZERO
 
         ;; Packed accumulators: two 16B loads (a 32B load would hit a store-forward stall).
         vmovdqu64       XWORD(%%ACC), [p_state + _snow5g_nca4_polyval_acc]
@@ -1009,7 +1018,7 @@ align_loop
         vpxord          %%CT, %%CT, %%YTMP0
         vmovdqu32       [%%DST0 + %%COUNTER + 16*%%u], XWORD(%%CT)
         vextracti32x4   [%%DST1 + %%COUNTER + 16*%%u], %%CT, 1
-        SNOW5G_FSM_CLOCK_2 %%FSM_R1, %%FSM_R2, %%FSM_R3, %%LFSR_A_HDQ, %%YTMP0, %%YTMP3
+        vpaddw          %%YTMP12, %%FSM_R3, %%FSM_R2   ;; T = R3X + R2 (sigma input), before the LFSR update
 %if %%u == 1
         ;; Hash the even round's ciphertext; the accumulator joins the first block of
         ;; the chunk (ACC is zero from the second iteration on).
@@ -1019,6 +1028,7 @@ align_loop
                 %%YTMP6, %%YTMP7, %%YTMP8, %%YTMP9
 %endif
         SNOW5G_LFSR_UPDATE %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, %%YTMP4, %%YTMP5, none, none, %%YTMP0, %%YTMP3
+        SNOW5G_FSM_CLOCK_2_R3X %%FSM_R1, %%FSM_R2, %%FSM_R3, %%YTMP4, %%YZERO, %%YTMP12
 %assign %%u (%%u + 1)
 %endrep
         ;; Hash the odd round's ciphertext.
@@ -1059,10 +1069,10 @@ align_label
         jz      %%joint_hash_done
 align_loop
 %%joint_hash_loop:
-        NCA4_CIPHER_LANE_PAIR %%FSM_R1, %%FSM_R2, %%FSM_R3, \
+        NCA4_CIPHER_LANE_PAIR_R3X %%FSM_R1, %%FSM_R2, %%FSM_R3, \
                 %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, \
-                %%YTMP1, %%YTMP2, %%SRC0, %%DST0, %%SRC1, %%DST1, %%COUNTER, none, BOTH_LANES, \
-                %%YTMP4, %%YTMP5
+                %%YTMP1, %%YTMP2, %%SRC0, %%DST0, %%SRC1, %%DST1, %%COUNTER, \
+                %%YTMP4, %%YTMP5, %%YZERO, %%YTMP12
         vmovdqu64       XWORD(%%YTMP9), [%%DST0 + %%COUNTER]
         vinserti32x4    %%YTMP9, %%YTMP9, [%%DST1 + %%COUNTER], 1
         vpxorq          %%ACC, %%ACC, %%YTMP9
@@ -1073,6 +1083,7 @@ align_loop
         jnz     %%joint_hash_loop
 align_label
 %%joint_hash_done:
+        vpxorq          %%FSM_R3, %%FSM_R3, %%LFSR_A_HDQ        ;; back to R3
         vmovdqu64       [p_state + _snow5g_nca4_polyval_acc], XWORD(%%ACC)
         vextracti32x4   [p_state + _snow5g_nca4_polyval_acc + 16], %%ACC, 1
 align_label
@@ -1313,19 +1324,33 @@ align_label
                 %%SRC0_GP, %%DST0_GP, %%SRC1_GP, %%DST1_GP, %%HK_PTR_GP, \
                 %%FSM_R1, %%FSM_R2, %%FSM_R3, %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, \
                 ymm6, ymm0, ymm1, ymm2, ymm3, ymm4, ymm5, \
-                ymm8, ymm9, ymm10, ymm11, ymm16, ymm17, ymm18, ymm19
+                ymm8, ymm9, ymm10, ymm11, ymm16, ymm17, ymm18, ymm19, ymm7
 %else
         test    DWORD(%%NBLK_GP), DWORD(%%NBLK_GP)
         jz      %%joint_done
+        ;; R3X = R3 ^ A_HDQ for the loop (SNOW5G_FSM_CLOCK_2_R3X), converted back below.
+        vpxorq  %%FSM_R3, %%FSM_R3, %%LFSR_A_HDQ
+        vpxorq  ymm7, ymm7, ymm7
 align_loop
 %%joint_loop:
-        NCA4_CIPHER_LANE_PAIR %%FSM_R1, %%FSM_R2, %%FSM_R3, \
-                %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, \
-                ymm1, ymm2, %%SRC0_GP, %%DST0_GP, %%SRC1_GP, %%DST1_GP, %%COUNTER_GP, none, BOTH_LANES, \
-                ymm4, ymm5
+        ;; Keystream [ks0 | ks1], one 16 B block per lane.
+        vpaddw          ymm1, %%LFSR_B_HDQ, %%FSM_R1
+        vpxord          ymm1, ymm1, %%FSM_R2
+        vmovdqu32       xmm2, [%%SRC0_GP + %%COUNTER_GP]
+        vpxord          xmm2, xmm1, xmm2
+        vmovdqu32       [%%DST0_GP + %%COUNTER_GP], xmm2
+        vextracti32x4   xmm2, ymm1, 1
+        vmovdqu32       xmm4, [%%SRC1_GP + %%COUNTER_GP]
+        vpxord          xmm2, xmm2, xmm4
+        vmovdqu32       [%%DST1_GP + %%COUNTER_GP], xmm2
+        ;; FSM clock in R3X form, the LFSR update in between gives A_HDQ'.
+        vpaddw          ymm3, %%FSM_R3, %%FSM_R2   ;; T = R3X + R2 (sigma input), before the LFSR update
+        SNOW5G_LFSR_UPDATE %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, ymm4, ymm5, none, none, ymm2, ymm1
+        SNOW5G_FSM_CLOCK_2_R3X %%FSM_R1, %%FSM_R2, %%FSM_R3, ymm4, ymm7, ymm3
         add     %%COUNTER_GP, 16
         dec     DWORD(%%NBLK_GP)
         jnz     %%joint_loop
+        vpxorq  %%FSM_R3, %%FSM_R3, %%LFSR_A_HDQ
 align_label
 %%joint_done:
 %endif
@@ -1741,9 +1766,10 @@ align_label
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Cipher one lane's remaining bytes and persist its state and byte offset, without hashing.
 ;; r10/r11 select the lane's GP/SIMD OOO fields; rcx/r11 return final/initial offsets.
-;; Returns state in xmm12-14/xmm24-27; clobbers rax, rdx, r8-r9, xmm0-3, k2.
+;; Returns state in xmm12-14/xmm24-27; clobbers rax, rdx, r8-r9, xmm0-4, k2.
 ;; With a partial tail (rdx != 0 after the full blocks) NCA4_X1_TAIL_CT (xmm5)
-;; returns the tail ciphertext zero-padded to 16 bytes; it is otherwise untouched.
+;; returns the tail ciphertext zero-padded to 16 bytes; it holds zero inside the
+;; full-block loop and is otherwise untouched.
 align_function
 nca4_cipher_lane_x1_vaes_avx512:
         NCA4_STATE_LOAD_X1 r11, 0, xmm12, xmm13, xmm14, xmm24, xmm25, xmm26, xmm27
@@ -1758,12 +1784,16 @@ nca4_cipher_lane_x1_vaes_avx512:
         mov     r9, [r10 + _snow5g_args_out]
         test    DWORD(rax), DWORD(rax)
         jz      .full_done
+        ;; The loop carries R3X = R3 ^ A_HDQ; converted back after it.
+        vpxorq  xmm14, xmm14, xmm25
+        vpxorq  NCA4_X1_TAIL_CT, NCA4_X1_TAIL_CT, NCA4_X1_TAIL_CT
 align_loop
 .cipher_loop:
-        NCA4_CIPHER_ROUND_X1 xmm12, xmm13, xmm14, xmm24, xmm25, xmm26, xmm27, r8, r9, rcx, \
-                xmm0, xmm1, xmm2, xmm3
+        NCA4_CIPHER_ROUND_X1_R3X xmm12, xmm13, xmm14, xmm24, xmm25, xmm26, xmm27, r8, r9, rcx, \
+                xmm0, xmm1, xmm2, xmm3, xmm4, NCA4_X1_TAIL_CT
         dec     DWORD(rax)
         jnz     .cipher_loop
+        vpxorq  xmm14, xmm14, xmm25
 align_label
 .full_done:
         test    DWORD(rdx), DWORD(rdx)

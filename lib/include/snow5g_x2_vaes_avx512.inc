@@ -568,6 +568,35 @@ align_loop
 %endmacro
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; FSM clock for pure cipher-phase loops (no LFSR feedback from the keystream) with the
+;; R3 ^ A_HDQ XOR folded into the AES round key.
+;;
+;; Convention: the loop carries R3X = R3 ^ A_HDQ, with A_HDQ of the CURRENT state.
+;; R3 is only ever read as (A_HDQ ^ R3), so
+;;     T   = R3X + R2                       (no XOR)
+;;     R3X'= AESENC(R2, round key = A_HDQ') (= AESR(R2) ^ A_HDQ')
+;;     R2' = AESENC(R1, zero)
+;;     R1' = sigma(T)
+;; A_HDQ' is the LFSR A high dqword AFTER this round's LFSR update, so the round is split:
+;; the caller computes T (vpaddw T, R3X, R2) before the LFSR update, this macro does the
+;; rest after it (the LFSR update has no FSM dependency in the cipher phase).
+;; R2 is read by R3X' before R2' overwrites it, in program order; register renaming
+;; removes the false dependency, no move is needed.
+;; Enter the loop with R3X = R3 ^ A_HDQ and leave it with R3 = R3X ^ A_HDQ.
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+%macro SNOW5G_FSM_CLOCK_2_R3X 6
+%define %%FSM_R1     %1  ;; [in/out] ymm: FSM R1
+%define %%FSM_R2     %2  ;; [in/out] ymm: FSM R2
+%define %%FSM_R3X    %3  ;; [in/out] ymm: R3 ^ A_HDQ, for the next round
+%define %%A_HDQ_NEXT %4  ;; [in] ymm: LFSR A high dqword after the LFSR update
+%define %%ZERO       %5  ;; [in] ymm: all zero (AES round key of R2')
+%define %%TEMP       %6  ;; [in] ymm: T = R3X + R2, computed before the LFSR update
+        vaesenc         %%FSM_R3X, %%FSM_R2, %%A_HDQ_NEXT
+        vaesenc         %%FSM_R2, %%FSM_R1, %%ZERO
+        vpshufb         %%FSM_R1, %%TEMP, [rel sigma]
+%endmacro
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; 2-lane (single lane pair L01) helpers for NCA4
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
