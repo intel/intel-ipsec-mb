@@ -368,7 +368,6 @@ typedef struct {
         uint64_t aad_len[2];
         uint64_t msg_len[2];
         uint64_t bytes_processed[2];
-        DECLARE_ALIGNED(uint8_t digest[2][16], 16);
         uint64_t phase[2];
         /* packed HK^8..HK^1 then KK^8..KK^1: [entry][lane][16 bytes] */
         DECLARE_ALIGNED(uint8_t hkp[16][2][16], 32);

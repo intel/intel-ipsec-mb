@@ -16,14 +16,12 @@
 %include "include/snow5g_x2_vaes_avx512.inc"
 %include "include/polyval_vclmul_avx512.inc"
 
-;; Per-lane phases.  POLYVAL runs over ciphertext (enc: output; dec: input).
+;; Per-lane phases.  POLYVAL runs over the ciphertext (enc: output; dec: input) and is
+;; streamed into the persisted accumulator as the message is ciphered.
 ;; Transitions:
 ;;   IDLE    -> STASHED   job arrives, inputs stashed
-;;   STASHED -> CIPHER    SNOW5G init + AAD hash into POLYVAL accumulator;
-;;                        dec also hashes+finalizes
-;;                        the whole input -> tag in digest[] (before in-place cipher)
-;;   CIPHER  -> IDLE      enc: fold output into polyval_acc, tail+finalize -> tag
-;;                        dec: cipher-only, reload tag from digest[]
+;;   STASHED -> CIPHER    SNOW5G init + AAD hash into POLYVAL accumulator
+;;   CIPHER  -> IDLE      fold the ciphertext into polyval_acc, tail + finalize -> tag
 ;;                        job retired, lane freed
 ;;
 %define NCA4_PHASE_IDLE         0       ;; no job assigned
@@ -40,8 +38,6 @@
 %define NCA4_INIT_OVERLAP_ROUNDS 15
 %define NCA4_CARRY_MIN_BYTES    (NCA4_INIT_OVERLAP_ROUNDS * 16)
 
-%define NCA4_SCRATCH_HK4        1
-
 ;; Packed 2-lane key table in the OOO state (_snow5g_nca4_hkp): entry e (0..7) holds
 ;; HK^(8-e) as [lane 0 | lane 1] at e*32; the KK entries follow at NCA4_HKP_KK.
 %define NCA4_HKP_KK             256
@@ -49,11 +45,6 @@
 ;; A joint chunk (8 blocks per lane) can only run for lanes with at least this many
 ;; message bytes, so only such lanes get their key table halves built at bring-up.
 %define NCA4_JOINT_MIN_BYTES    128
-
-;; Per-lane HK^4..HK^1 (64 B) and KK^4..KK^1 (64 B) in the stack frame: lane L at
-;; L*NCA4_HK4_STRIDE, KK at + HKeyGap (the layout HASH_4_OR_8 expects).
-%define NCA4_HK4_STRIDE         64
-%define NCA4_HK4_SIZE           (HKeyGap + 2*NCA4_HK4_STRIDE)
 
 ;; Callee-saved GP register aliases
 %define p_state         r12
@@ -101,16 +92,11 @@
 struc STACK_NCA4_WORK
 _digest_nca4:    resb    (16 * 2)                        ; 2 x 16-byte digest output
 _keystream_nca4: resy    1                               ; 32-byte keystream scratch
-;; Per-lane HK^4..HK^1 and KK^4..KK^1 (decrypt and 1-lane POLYVAL), see NCA4_HK4_STRIDE
-_hk_x2:          resb    (NCA4_HK4_SIZE)
 _gpr_save_nca4: resq     8                               ; 6 used, padded to keep _xmm_save_nca4 16B-aligned
 %ifndef LINUX
 _xmm_save_nca4: reso     10
 %endif
 _rsp_save_nca4: resq     1
-%ifdef SAFE_DATA
-_scratch_used_nca4: resd 1
-%endif
 endstruc
 
 mksection .text
@@ -145,65 +131,6 @@ default rel
         vpxorq          %%ACC, %%ACC, %%LBLK
         HASH_MUL2       %%ACC, %%Q, %%KKQ, %%TMP0, %%TMP1, %%TMP2, %%TMP3
         vpxorq          %%ACC, %%ACC, %%P
-%endmacro
-
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; Build HK^2..HK^4 + KK^1..KK^4 for one lane and store in _hk_x2[LANE].
-;;
-;; HK^3 = HK^2 * HK^1 and HK^4 = HK^2 * HK^2 each only depend on HK^1/HK^2 (not
-;; on each other), so they are computed together with one ymm-width HASH_MUL2
-;; (2 independent 128b lanes) instead of 2 serial xmm multiplies.
-;;
-;; On return: HK^4..HK^1 at HashKey_4..HashKey_1, KK^4..KK^1 at
-;; HashKeyK_4..HashKeyK_1 in the lane's _hk_x2 slot.  %%HK1/%%KK1 preserved.
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-%macro NCA4_POLYVAL_BUILD_HK_POWERS 13
-%define %%LANE    %1     ;; [in] immediate: 0 or 1
-%define %%HK1     %2     ;; [in] xmm: HK^1 (preserved)
-%define %%KK1     %3     ;; [in] xmm: KK^1 (preserved)
-%define %%HKN     %4     ;; [clobbered] xmm/ymm: HK^2, then [HK^4:HK^3] pack result
-%define %%HK2     %5     ;; [clobbered] xmm: saved HK^2
-%define %%KK2     %6     ;; [clobbered] xmm: HashKey_K helper for HK^2
-%define %%PAIR_HK %7     ;; [clobbered] xmm/ymm: [HK^2:HK^1] multiplier pack
-%define %%PAIR_KK %8     ;; [clobbered] xmm/ymm: [KK^2:KK^1] multiplier pack
-%define %%T0      %9     ;; [clobbered] xmm/ymm: HASH_MUL2 scratch
-%define %%T1      %10    ;; [clobbered] xmm/ymm/zmm: HASH_MUL2 scratch + KK build
-%define %%T2      %11    ;; [clobbered] xmm/ymm/zmm: HASH_MUL2 scratch + KK build
-%define %%T3      %12    ;; [clobbered] xmm/ymm: HASH_MUL2 scratch
-%define %%ZBUILD  %13    ;; [clobbered] zmm: HK^4:HK^3:HK^2:HK^1 assembly + KK output
-%ifdef SAFE_DATA
-        or      dword [rsp + _scratch_used_nca4], (NCA4_SCRATCH_HK4 << %%LANE)
-%endif
-        ;; Store HK^1 at HashKey_1.
-        vmovdqa64       [rsp + _hk_x2 + %%LANE*NCA4_HK4_STRIDE + (HashKey_1 - HashKey_4)], %%HK1
-        ;; HK^2 = HK^1 * HK^1.
-        vmovdqa64       %%HKN, %%HK1
-        HASH_MUL2       %%HKN, %%HK1, %%KK1, %%T0, %%T1, %%T2, %%T3
-        vmovdqa64       [rsp + _hk_x2 + %%LANE*NCA4_HK4_STRIDE + (HashKey_2 - HashKey_4)], %%HKN
-        vmovdqa64       %%HK2, %%HKN
-
-        ;; HK^3 = HK^2 * HK^1, HK^4 = HK^2 * HK^2: pack both independent
-        ;; multiplies into a single ymm-width HASH_MUL2 call.
-        HASHKEY_K_PRECOMPUTE %%KK2, %%HK2, %%T0
-        vmovdqa64       XWORD(%%HKN), %%HK2
-        vinserti32x4    YWORD(%%HKN), YWORD(%%HKN), %%HK2, 1          ;; GH = [HK^2 | HK^2]
-        vmovdqa64       XWORD(%%PAIR_HK), %%HK2
-        vinserti32x4    YWORD(%%PAIR_HK), YWORD(%%PAIR_HK), %%HK1, 1  ;; HK = [HK^2 | HK^1]
-        vmovdqa64       XWORD(%%PAIR_KK), %%KK2
-        vinserti32x4    YWORD(%%PAIR_KK), YWORD(%%PAIR_KK), %%KK1, 1  ;; KK = [KK^2 | KK^1]
-        HASH_MUL2       YWORD(%%HKN), YWORD(%%PAIR_HK), YWORD(%%PAIR_KK), \
-                YWORD(%%T0), YWORD(%%T1), YWORD(%%T2), YWORD(%%T3)
-        ;; %%HKN low 256b now hold HK^4 (lane 0) : HK^3 (lane 1).
-        vmovdqa64       [rsp + _hk_x2 + %%LANE*NCA4_HK4_STRIDE], XWORD(%%HKN)
-        vextracti32x4   [rsp + _hk_x2 + %%LANE*NCA4_HK4_STRIDE + (HashKey_3 - HashKey_4)], YWORD(%%HKN), 1
-
-        ;; Assemble HK^4:HK^3:HK^2:HK^1 in-register (matches HashKey_4 layout);
-        ;; a 64B reload here would incur a store-forward stall.
-        vmovdqa64       YWORD(%%ZBUILD), YWORD(%%HKN)
-        vinserti32x4    %%ZBUILD, %%ZBUILD, %%HK2, 2         ;; bits[383:256] = HK^2
-        vinserti32x4    %%ZBUILD, %%ZBUILD, %%HK1, 3         ;; bits[511:384] = HK^1
-        HASHKEY_K_PRECOMPUTE ZWORD(%%T1), %%ZBUILD, ZWORD(%%T2)
-        vmovdqa64       [rsp + _hk_x2 + %%LANE*NCA4_HK4_STRIDE + HKeyGap], ZWORD(%%T1)
 %endmacro
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -244,104 +171,20 @@ default rel
         vmovdqu64       [p_state + _snow5g_nca4_polyval_acc + %%LANE*16], %%ACC
 %endmacro
 
-;; Absorb one lane's message into its AAD-seeded POLYVAL accumulator and finalize the tag.
-%macro NCA4_POLYVAL_LANE 25
-%define %%LANE         %1  ;; [in] lane index (0 or 1)
-%define %%DATA_FLD     %2  ;; [in] state field for msg pointer (_snow5g_args_in or _snow5g_args_out)
-%define %%JOB_GP       %3  ;; [clobbered] gp: job pointer
-%define %%MSG_PTR_GP   %4  ;; [clobbered] gp: message pointer (reused as AAD length at finalize)
-%define %%MSG_LEN_GP   %5  ;; [clobbered] gp: bytes to absorb (whole msg, then tail)
-%define %%GRP_CNT_GP   %6  ;; [clobbered] gp: 64B-group count
-%define %%HK_PTR_GP    %7  ;; [clobbered] gp: HK^4 table pointer
-%define %%HK1          %8  ;; [clobbered] xmm: HK^1
-%define %%KK1          %9  ;; [clobbered] xmm: KK^1 (HashKey_K helper)
-%define %%ACC          %10 ;; [clobbered] xmm/zmm: running POLYVAL accumulator
-%define %%T0           %11 ;; [clobbered] xmm scratch
-%define %%T1           %12 ;; [clobbered] xmm scratch (reused as Q key at finalize)
-%define %%T2           %13 ;; [clobbered] xmm scratch (reused as P key at finalize)
-%define %%T3           %14 ;; [clobbered] xmm scratch
-%define %%T4           %15 ;; [clobbered] xmm scratch
-%define %%T5           %16 ;; [clobbered] xmm scratch
-%define %%HKN          %17 ;; [clobbered] xmm/zmm: rolling HK^n / HASH_4_OR_8 scratch
-%define %%ZBUILD       %18 ;; [clobbered] zmm: HK powers assembly / HASH_4_OR_8 scratch
-%define %%HASH4_T6     %19 ;; [clobbered] zmm: HASH_4_OR_8 extra scratch
-%define %%ABSORB_T0    %20 ;; [clobbered] xmm: ABSORB_BYTES/FINALIZE_LANE scratch
-%define %%ABSORB_T1    %21 ;; [clobbered] xmm: ABSORB_BYTES/FINALIZE_LANE scratch
-%define %%ABSORB_T2    %22 ;; [clobbered] xmm: ABSORB_BYTES/FINALIZE_LANE scratch
-%define %%ABSORB_T3    %23 ;; [clobbered] xmm: ABSORB_BYTES/FINALIZE_LANE scratch
-%define %%ABSORB_T4    %24 ;; [clobbered] xmm: ABSORB_BYTES/FINALIZE_LANE scratch
-%define %%FINALIZE_SCR %25 ;; [clobbered] xmm: FINALIZE_LANE len_block scratch
-
-        NCA4_CHECK_ABSORB_REGS %%ACC, %%HK1, %%KK1
-        mov     %%JOB_GP, [p_state + _snow5g_job_in_lane + %%LANE*8]
-
-        ;; HK^1 = HQP[0], build KK^1 (L01 SNOW5G state regs preserved, unused).
-        vmovdqu64       %%HK1,  [p_state + _snow5g_nca4_hqp + %%LANE * NCA4_HQP_SIZE + 0]
-        HASHKEY_K_PRECOMPUTE %%KK1,  %%HK1, %%T0
-
-        ;; Load running accumulator seeded with POLYVAL(AAD).
-        vmovdqu64       %%ACC,  [p_state + _snow5g_nca4_polyval_acc + %%LANE*16]
-
-        mov     %%MSG_PTR_GP,   [p_state + %%DATA_FLD + %%LANE*8]
-        mov     %%MSG_LEN_GP, [%%JOB_GP + _msg_len_to_cipher_in_bytes]
-
-        ;; Batched absorb (HASH_4_OR_8: 4 blocks/64B per reduction).  Only for
-        ;; msg_len >= 128 B, to amortize the HK^2..^4 + KK build.
-        cmp     %%MSG_LEN_GP, 128
-        jb      %%absorb_1way_ %+ %%LANE
-
-        NCA4_POLYVAL_BUILD_HK_POWERS %%LANE, %%HK1, %%KK1, %%HKN, %%T4, %%ABSORB_T0, %%ABSORB_T1, %%ABSORB_T2, \
-                %%T0, %%T1, %%T2, %%T3, %%ZBUILD
-
-        mov     %%GRP_CNT_GP, %%MSG_LEN_GP
-        shr     %%GRP_CNT_GP, 6            ;; groups = msg_len / 64
-        lea     %%HK_PTR_GP, [rsp + _hk_x2 + %%LANE*NCA4_HK4_STRIDE]
-align_loop
-%%hash4_loop_ %+ %%LANE:
-        HASH_4_OR_8 hk_load, %%MSG_PTR_GP, %%HK_PTR_GP, ZWORD(%%ACC), 4, \
-                ZWORD(%%T0), ZWORD(%%T1), ZWORD(%%T2), ZWORD(%%T3), ZWORD(%%T4), ZWORD(%%T5), %%HASH4_T6, ZWORD(%%HKN), %%ZBUILD
-        add     %%MSG_PTR_GP, 64
-        dec     %%GRP_CNT_GP
-        jnz     %%hash4_loop_ %+ %%LANE
-
-        and     %%MSG_LEN_GP, 63      ;; remaining tail bytes = msg_len & 63
-
-align_label
-%%absorb_1way_ %+ %%LANE:
-        mov     NCA4_ABSORB_PTR, %%MSG_PTR_GP
-        mov     NCA4_ABSORB_LEN, %%MSG_LEN_GP
-        ;; absorb helper: ptr=rax, len=rbx, acc=xmm6, HK^1=xmm9, KK^1=xmm8
-        call    nca4_polyval_absorb_bytes_vaes_avx512
-
-        ;; Finalize: tag = ((acc ^ len_block) * Q) ^ P.  Reload job (ABSORB
-        ;; clobbered %%JOB_GP); Q = HQP[16], P = HQP[32].
-        mov     %%JOB_GP, [p_state + _snow5g_job_in_lane + %%LANE*8]
-        vmovdqu64       %%T1,  [p_state + _snow5g_nca4_hqp + %%LANE * NCA4_HQP_SIZE + 16]
-        vmovdqu64       %%T2,  [p_state + _snow5g_nca4_hqp + %%LANE * NCA4_HQP_SIZE + 32]
-        mov     %%MSG_PTR_GP,  [%%JOB_GP + _nca_aad_len]
-        mov     %%MSG_LEN_GP,  [%%JOB_GP + _msg_len_to_cipher_in_bytes]
-        NCA4_POLYVAL_FINALIZE_LANE %%ACC, %%T1, %%T2, \
-                %%ABSORB_T0, %%ABSORB_T1, %%ABSORB_T2, %%ABSORB_T3, %%ABSORB_T4, %%FINALIZE_SCR, %%MSG_PTR_GP, %%MSG_LEN_GP
-
-        ;; Stash tag for NCA4_COPY_TAG.
-        vmovdqa64       [rsp + _digest_nca4 + %%LANE*16], %%ACC
-%endmacro
-
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; Per-lane tag output: masked store of digest to auth_tag_output
+;; Per-lane tag output: masked store of the lane's stack digest to auth_tag_output
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-%macro NCA4_COPY_TAG 7
+%macro NCA4_COPY_TAG 6
 %define %%LANE       %1  ;; [in] lane index (0 or 1)
 %define %%TMP0       %2  ;; [clobbered] xmm
 %define %%JOB_GP     %3  ;; [clobbered] gp: job pointer
 %define %%LEN_GP     %4  ;; [clobbered] gp: tag length in bytes
 %define %%PTR_GP     %5  ;; [clobbered] gp: auth_tag_output pointer
 %define %%MASK_K     %6  ;; [clobbered] k register: tag byte mask
-%define %%SRC        %7  ;; [in] 16 B memory operand: the lane's digest
 
         mov     %%JOB_GP, [p_state + _snow5g_job_in_lane + %%LANE*8]
 
-        vmovdqu64 %%TMP0, %%SRC
+        vmovdqu64 %%TMP0, [rsp + _digest_nca4 + %%LANE*16]
         mov     DWORD(%%LEN_GP), [%%JOB_GP + _auth_tag_output_len_in_bytes]
         mov     %%PTR_GP, [%%JOB_GP + _auth_tag_output]
         ;; Build byte mask from tag length: MASK_K = (1 << LEN_GP) - 1
@@ -666,7 +509,6 @@ align_loop
         vmovdqu64       [p_state + _snow5g_nca4_hqp + %%LANE*NCA4_HQP_SIZE + 16], xmm0
         vmovdqu64       [p_state + _snow5g_nca4_hqp + %%LANE*NCA4_HQP_SIZE + 32], xmm0
         vmovdqu64       [p_state + _snow5g_nca4_polyval_acc + %%LANE*16], xmm0
-        vmovdqu64       [p_state + _snow5g_nca4_digest + %%LANE*16], xmm0
 %assign %%e 0
 %rep 16
         vmovdqu64       [p_state + _snow5g_nca4_hkp + %%e*32 + %%LANE*16], xmm0
@@ -682,16 +524,19 @@ align_loop
 %endmacro
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; Complete one lane: cipher all remaining bytes, then produce and copy the tag.
-;; Encrypt streams the new output into the persisted accumulator; decrypt
-;; reloads the digest that the lane init persisted in OOO.
+;; Complete one lane: cipher all remaining bytes, stream them into the persisted
+;; accumulator, then finalize and copy the tag.
+;; The hashed bytes are the ciphertext: encrypt (OUTPUT) absorbs the output after the
+;; cipher; decrypt (INPUT) absorbs the source before it, since the cipher may overwrite
+;; it in place.
 ;; p_state = OOO base.  Uses the cipher helper's fixed GP and SIMD registers.
-;; Additional clobbers: zmm5, zmm8-9 (NCA4_X1_TAIL_CT carries the encrypt tail ciphertext).
+;; Additional clobbers: zmm5, zmm8-9 (NCA4_X1_TAIL_CT carries the OUTPUT tail ciphertext).
 ;; The byte-absorb helper's fixed register contract also applies.
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-%macro NCA4_RUN_CIPHER_X1 22
+%macro NCA4_RUN_CIPHER_X1 21
 %define %%LANE  %1            ;; [in] immediate: lane index (0 or 1)
-%define %%DIR   %2            ;; [in] ENCRYPT or DECRYPT
+%define %%HASH_SRC    %2      ;; [in] token OUTPUT (encrypt) or INPUT (decrypt), see NCA4_CHECK_HASH_SRC: hash the bytes
+                                ;; written to dst (OUTPUT) or read from src before the cipher overwrites them (INPUT)
 %define %%OFF_GP      %3      ;; [clobbered] gp: byte offset within message
 %define %%REM_GP      %4      ;; [clobbered] gp: remaining-bytes / full-rounds / mask-build scratch
 %define %%START_OFF_GP %5     ;; [clobbered] gp: start offset, reused as msg_len at finalize
@@ -711,9 +556,6 @@ align_loop
 %define %%FIN4        %19     ;; [clobbered] xmm: POLYVAL finalize scratch
 %define %%FIN5        %20     ;; [clobbered] xmm: POLYVAL finalize scratch
 %define %%TAIL_CT     %21     ;; [out] xmm: zero-padded tail ciphertext (must be NCA4_X1_TAIL_CT)
-%define %%HASH_SRC    %22     ;; [in] token INPUT or OUTPUT (see NCA4_CHECK_HASH_SRC): absorb the bytes read
-                                ;; from src BEFORE the cipher, which may overwrite them in place (INPUT), or the
-                                ;; bytes written to dst after it (OUTPUT)
         NCA4_CHECK_HASH_SRC %%HASH_SRC
 
 %ifnidni %%TAIL_CT, NCA4_X1_TAIL_CT
@@ -721,8 +563,8 @@ align_loop
 %endif
 
 %ifidn %%HASH_SRC, INPUT
-        ;; Source-side hash: absorb all remaining bytes (full blocks and a zero-padded
-        ;; tail) from the source before the cipher can overwrite them (src == dst).
+        ;; Absorb all remaining source bytes (full blocks and a zero-padded tail) before
+        ;; the cipher can overwrite them (src == dst).
         mov     %%FOLD_LEN_GP, [p_state + _snow5g_nca4_msg_len + %%LANE*8]
         mov     %%FOLD_PTR_GP, [p_state + _snow5g_nca4_bytes_processed + %%LANE*8]
         sub     %%FOLD_LEN_GP, %%FOLD_PTR_GP
@@ -737,7 +579,6 @@ align_loop
         je      %%cipher_x1_done_ %+ %%LANE
 
 %ifidn %%HASH_SRC, OUTPUT
-%ifidn %%DIR, ENCRYPT
         ;; Stream-fold the ciphertext produced THIS call into the persisted acc
         ;; (keeps "acc hashed up to bytes_processed" so finalize needs no rehash).
         ;; Full blocks go through the helper; a partial tail block is folded from
@@ -763,13 +604,10 @@ align_loop
 align_label
 %%no_tail_fold_ %+ %%LANE:
 %endif
-%endif
 
 align_label
 %%cipher_x1_done_ %+ %%LANE:
-        ;; All bytes ciphered - finalize tag.
-%ifidn %%DIR, ENCRYPT
-        ;; ENCRYPT: full message already streamed into the persisted acc - finalize only.
+        ;; All bytes ciphered and hashed into the persisted acc - finalize the tag.
         vmovdqu64       %%ACC, [p_state + _snow5g_nca4_polyval_acc + %%LANE*16]
         vmovdqu64       %%T1, [p_state + _snow5g_nca4_hqp + %%LANE*NCA4_HQP_SIZE + 16]
         vmovdqu64       %%T2, [p_state + _snow5g_nca4_hqp + %%LANE*NCA4_HQP_SIZE + 32]
@@ -778,13 +616,7 @@ align_label
         NCA4_POLYVAL_FINALIZE_LANE %%ACC, %%T1, %%T2, \
                 %%FIN0, %%FIN1, %%FIN2, %%FIN3, %%FIN4, %%FIN5, %%FOLD_PTR_GP, %%START_OFF_GP
         vmovdqa64       [rsp + _digest_nca4 + %%LANE*16], %%ACC
-        NCA4_COPY_TAG %%LANE, %%T0, %%REM_GP, %%OFF_GP, %%TAIL_GP, %%MASK_CIPHER_K, \
-                [rsp + _digest_nca4 + %%LANE*16]
-%else
-        ;; DECRYPT: the persisted digest is the tag.
-        NCA4_COPY_TAG %%LANE, %%T0, %%REM_GP, %%OFF_GP, %%TAIL_GP, %%MASK_CIPHER_K, \
-                [p_state + _snow5g_nca4_digest + %%LANE*16]
-%endif
+        NCA4_COPY_TAG %%LANE, %%T0, %%REM_GP, %%OFF_GP, %%TAIL_GP, %%MASK_CIPHER_K
 %endmacro
 
 
@@ -864,8 +696,8 @@ align_label
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;
-;; Stream-absorb ciphertext bytes into a lane's persisted POLYVAL accumulator
-;; (encrypt) - for bytes ciphered outside the fused joint loop.
+;; Stream-absorb ciphertext bytes into a lane's persisted POLYVAL accumulator,
+;; for bytes ciphered outside the fused joint loop.
 ;; %%LEN bytes: N full blocks + optional zero-padded tail; %%PTR = first block.
 ;; Folded by the zmm byte-absorb helper (4 blocks per reduction from 128B).
 ;; Avoids the carried lane's per-lane bank registers, so safe before state save.
@@ -1031,8 +863,8 @@ align_loop
 %define %%YTMP12      %29 ;; [clobbered] ymm: reduction scratch
 %define %%YTMP13      %30 ;; [clobbered] ymm: even-round ciphertext XOR accumulator / remainder scratch
 %define %%YZERO       %31 ;; [clobbered] ymm: all-zero AES round key for the FSM R2 update
-%define %%HASH_SRC    %32 ;; [in] token INPUT or OUTPUT (see NCA4_CHECK_HASH_SRC): hash the block loaded
-                        ;; from src (INPUT) or the XOR result stored to dst (OUTPUT)
+%define %%HASH_SRC    %32 ;; [in] token OUTPUT (encrypt) or INPUT (decrypt), see NCA4_CHECK_HASH_SRC: hash the XOR
+                        ;; result stored to dst (OUTPUT) or the block loaded from src (INPUT)
                         ;; (decrypt: the ciphertext, XOR result kept in YTMP0 so no extra register)
         NCA4_CHECK_HASH_SRC %%HASH_SRC
 
@@ -1065,6 +897,7 @@ align_loop
 %else
 %define %%CT %%YTMP2
 %endif
+;; The hash reads %%CT: OUTPUT XORs into it, INPUT XORs into the keystream register so %%CT keeps the loaded block.
 %ifidn %%HASH_SRC, OUTPUT
 %define %%OUT %%CT
 %else
@@ -1169,6 +1002,7 @@ align_loop
         vpxord          %%YTMP0, %%YTMP0, %%FSM_R2
         vmovdqu32       XWORD(%%YTMP1), [%%SRC0 + %%COUNTER]
         vinserti32x4    %%YTMP1, %%YTMP1, [%%SRC1 + %%COUNTER], 1
+;; The hash reads %%YTMP1: OUTPUT XORs into it, INPUT into the keystream register (keeps the loaded block).
 %ifidn %%HASH_SRC, OUTPUT
 %define %%LOUT %%YTMP1
 %else
@@ -1252,20 +1086,20 @@ align_label
 ;
 ;; Finish the lanes that are done after the joint run, from the packed L01 state.
 ;; A lane is done when it has < 16 bytes left (0..15, tails may differ); at least one
-;; lane is always done.  One packed tail round, then (encrypt) the tail fold and the
-;; POLYVAL finalize for both lanes in ymm, or (decrypt) the persisted digests, and the
-;; tag copy of the done lanes.  A lane that is not done (survivor, >= 16 bytes left) gets
+;; lane is always done.  One packed tail round, then the tail fold and the POLYVAL
+;; finalize for both lanes in ymm, and the tag copy of the done lanes.  A lane that is not done (survivor, >= 16 bytes left) gets
 ;; tail mask 0: nothing is loaded or stored, its accumulator is kept (ymm byte select)
 ;; and no tag is produced.  Nothing is clocked, so its state stays the packed state.
 ;; Per lane, bytes 0..tail-1 of the 16 B block are processed (mask bit 0 / 16 of %%KT).
 ;; A zero-tail lane keeps its accumulator as well, so only lanes with a tail are multiplied.
 ;; Digests are left in [rsp + _digest_nca4 + lane*16] for NCA4_COPY_TAG.
 ;; Completion bookkeeping and the survivor's state save are done by the caller.
-;; Pre: p_state loaded; polyval_acc persisted by the joint loop (encrypt);
+;; Pre: p_state loaded; polyval_acc persisted by the joint loop;
 ;;      SRC/DST pointers biased by each lane's bytes_processed, %%OFF = bytes done.
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-%macro NCA4_FINISH_DONE_X2 30
-%define %%DIR     %1  ;; [in] ENCRYPT or DECRYPT
+%macro NCA4_FINISH_DONE_X2 29
+%define %%HASH_SRC %1 ;; [in] token OUTPUT (encrypt) or INPUT (decrypt), see NCA4_CHECK_HASH_SRC: the tail fold
+                        ;; hashes the XOR result (OUTPUT) or the loaded, zero-padded block (INPUT)
 %define %%FSM_R1  %2  ;; [in] ymm: packed FSM_R1
 %define %%FSM_R2  %3  ;; [in] ymm: packed FSM_R2
 %define %%LFSR_B_HDQ %4 ;; [in] ymm: packed LFSR_B_HDQ
@@ -1294,8 +1128,6 @@ align_label
 %define %%T10     %27 ;; [clobbered] ymm scratch
 %define %%T11     %28 ;; [clobbered] ymm scratch
 %define %%DONE    %29 ;; [in] gp: done lanes, bit L = lane L (preserved)
-%define %%HASH_SRC %30 ;; [in] token INPUT or OUTPUT (see NCA4_CHECK_HASH_SRC): the tail fold hashes the
-                        ;; loaded, zero-padded block (INPUT) or the XOR result (OUTPUT)
         NCA4_CHECK_HASH_SRC %%HASH_SRC
 
         ;; A lane with 16 or more bytes left is not done: its tail is 0.
@@ -1335,7 +1167,6 @@ align_label
         vextracti32x4   XWORD(%%T2), %%OUT, 1
         vmovdqu8        [%%DST1 + %%OFF]{%%K1}, XWORD(%%T2)
 
-%ifidn %%DIR, ENCRYPT
         ;; Fold the tail blocks into the packed accumulators (lanes with a tail only).
         vmovdqu64       XWORD(%%T3), [p_state + _snow5g_nca4_polyval_acc]
         vinserti32x4    %%T3, %%T3, [p_state + _snow5g_nca4_polyval_acc + 16], 1
@@ -1365,18 +1196,12 @@ align_label
         HASH_MUL2       %%T3, %%T4, %%T5, %%T9, %%T10, %%T11, %%T2
         vpxorq          %%T3, %%T3, %%T6
         vmovdqa64       [rsp + _digest_nca4], %%T3
-%endif
-        ;; Tag copy of the done lanes: encrypt digests are on the stack, decrypt ones
-        ;; were persisted when the lanes were brought up.
+        ;; Tag copy of the done lanes.
 %assign %%l 0
 %rep 2
         test    DWORD(%%DONE), (1 << %%l)
         jz      %%no_tag_ %+ %%l
-%ifidn %%DIR, ENCRYPT
-        NCA4_COPY_TAG %%l, XWORD(%%T0), %%G0, %%G1, %%TAIL0, %%KTAG, [rsp + _digest_nca4 + %%l*16]
-%else
-        NCA4_COPY_TAG %%l, XWORD(%%T0), %%G0, %%G1, %%TAIL0, %%KTAG, [p_state + _snow5g_nca4_digest + %%l*16]
-%endif
+        NCA4_COPY_TAG %%l, XWORD(%%T0), %%G0, %%G1, %%TAIL0, %%KTAG
 align_label
 %%no_tag_ %+ %%l:
 %assign %%l (%%l + 1)
@@ -1385,8 +1210,8 @@ align_label
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;
-;; Joint cipher + carry/retire.  Both lanes CIPHER (state in OOO, AAD-seeded accumulator,
-;; dec digests persisted).  Runs min(remaining full blocks) for both lanes, then
+;; Joint cipher + carry/retire.  Both lanes CIPHER (state in OOO, accumulator =
+;; POLYVAL(AAD || ciphertext so far)).  Runs min(remaining full blocks) for both lanes, then
 ;; finishes lane(s) with < 16 bytes left and carries the rest to the next call.
 ;; A survivor with < NCA4_CARRY_MIN_BYTES left is finished too (see define).
 ;; The lanes that end with < 16 bytes left are finished from the packed state
@@ -1397,7 +1222,8 @@ align_label
 ;; the L01 state and lane-1 split bank arguments.
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 %macro NCA4_SCHED_JOINT_CARRY 24
-%define %%DIR         %1  ;; [in] ENCRYPT or DECRYPT
+%define %%HASH_SRC    %1  ;; [in] token OUTPUT (encrypt) or INPUT (decrypt), see NCA4_CHECK_HASH_SRC: hash the bytes
+                        ;; written to dst (OUTPUT) or read from src (INPUT)
 %define %%REM_GP      %2  ;; [clobbered] gp: remaining-blocks scratch (both lanes), reused as byte-count checks
 %define %%HK_PTR_GP   %3  ;; [clobbered] gp: lane-1 remaining-blocks scratch, reused as JOINT's HK table pointer
 %define %%NBLK_GP     %4  ;; [clobbered] gp: min(remaining full blocks) for both lanes, then the done-lane mask (bit L = lane L done)
@@ -1421,6 +1247,7 @@ align_label
 %define %%L1_LFSR_A_HDQ %22 ;; [out] xmm: lane-1 split LFSR_A_HDQ bank register
 %define %%L1_LFSR_B_LDQ %23 ;; [out] xmm: lane-1 split LFSR_B_LDQ bank register
 %define %%L1_LFSR_B_HDQ %24 ;; [out] xmm: lane-1 split LFSR_B_HDQ bank register
+        NCA4_CHECK_HASH_SRC %%HASH_SRC
 
         ;; nblk = min( (msg_len0 - bp0) >> 4 , (msg_len1 - bp1) >> 4 )
         mov     %%REM_GP, [p_state + _snow5g_nca4_msg_len + 0]
@@ -1447,44 +1274,14 @@ align_label
         xor     %%COUNTER_GP, %%COUNTER_GP
         kxorq   %%MASK_CIPHER_K, %%MASK_CIPHER_K, %%MASK_CIPHER_K
 
-%ifidn %%DIR, ENCRYPT
-        ;; Encrypt: fuse the cipher with an 8-way batched POLYVAL; the (nblk & 7) leftover
-        ;; blocks are hashed from the ciphertext register in groups with one reduction each
-        ;; (see the macro header).
+        ;; Fuse the cipher with an 8-way batched POLYVAL over the ciphertext (the output when
+        ;; encrypting, the input when decrypting); the (nblk & 7) leftover blocks are hashed
+        ;; in groups with one reduction each.
         NCA4_CIPHER_HASH8_BOTH_X2_JOINT %%NBLK_GP, r11, %%COUNTER_GP, \
                 %%SRC0_GP, %%DST0_GP, %%SRC1_GP, %%DST1_GP, %%HK_PTR_GP, \
                 %%FSM_R1, %%FSM_R2, %%FSM_R3, %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, \
                 ymm6, ymm0, ymm1, ymm2, ymm3, ymm4, ymm5, \
-                ymm8, ymm9, ymm10, ymm11, ymm16, ymm17, ymm18, ymm19, ymm7, OUTPUT
-%else ;; DECRYPT: cipher-only joint loop, the ciphertext was hashed up front
-        test    DWORD(%%NBLK_GP), DWORD(%%NBLK_GP)
-        jz      %%joint_done
-        ;; R3X = R3 ^ A_HDQ for the loop (SNOW5G_FSM_CLOCK_2_R3X), converted back below.
-        vpxorq  %%FSM_R3, %%FSM_R3, %%LFSR_A_HDQ
-        vpxorq  ymm7, ymm7, ymm7
-align_loop
-%%joint_loop:
-        ;; Keystream [ks0 | ks1], one 16 B block per lane.
-        vpaddw          ymm1, %%LFSR_B_HDQ, %%FSM_R1
-        vpxord          ymm1, ymm1, %%FSM_R2
-        vmovdqu32       xmm2, [%%SRC0_GP + %%COUNTER_GP]
-        vpxord          xmm2, xmm1, xmm2
-        vmovdqu32       [%%DST0_GP + %%COUNTER_GP], xmm2
-        vextracti32x4   xmm2, ymm1, 1
-        vmovdqu32       xmm4, [%%SRC1_GP + %%COUNTER_GP]
-        vpxord          xmm2, xmm2, xmm4
-        vmovdqu32       [%%DST1_GP + %%COUNTER_GP], xmm2
-        ;; FSM clock in R3X form, the LFSR update in between gives A_HDQ'.
-        vpaddw          ymm3, %%FSM_R3, %%FSM_R2   ;; T = R3X + R2 (sigma input), before the LFSR update
-        SNOW5G_LFSR_UPDATE %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, ymm4, ymm5, none, none, ymm2, ymm1
-        SNOW5G_FSM_CLOCK_2_R3X %%FSM_R1, %%FSM_R2, %%FSM_R3, ymm4, ymm7, ymm3
-        add     %%COUNTER_GP, 16
-        dec     DWORD(%%NBLK_GP)
-        jnz     %%joint_loop
-        vpxorq  %%FSM_R3, %%FSM_R3, %%LFSR_A_HDQ
-align_label
-%%joint_done:
-%endif ;; %%DIR
+                ymm8, ymm9, ymm10, ymm11, ymm16, ymm17, ymm18, ymm19, ymm7, %%HASH_SRC
 
         ;; Bytes left per lane after the joint run.  nblk is the smaller full-block count,
         ;; so at least one lane has < 16 left (done).  Finish the done lanes from the
@@ -1500,10 +1297,10 @@ align_label
         adc     DWORD(%%NBLK_GP), DWORD(%%NBLK_GP)
         cmp     %%REM_GP, 16
         adc     DWORD(%%NBLK_GP), DWORD(%%NBLK_GP)      ;; NBLK_GP: bit L set when lane L is done
-        NCA4_FINISH_DONE_X2 %%DIR, %%FSM_R1, %%FSM_R2, %%LFSR_B_HDQ, \
+        NCA4_FINISH_DONE_X2 %%HASH_SRC, %%FSM_R1, %%FSM_R2, %%LFSR_B_HDQ, \
                 %%SRC0_GP, %%DST0_GP, %%SRC1_GP, %%DST1_GP, %%COUNTER_GP, \
                 %%REM_GP, %%HK_PTR_GP, rdx, r11, k3, k4, %%MASK_CIPHER_K, \
-                ymm0, ymm1, ymm2, ymm3, ymm4, ymm5, ymm6, ymm8, ymm9, ymm10, ymm11, ymm15, %%NBLK_GP, OUTPUT
+                ymm0, ymm1, ymm2, ymm3, ymm4, ymm5, ymm6, ymm8, ymm9, ymm10, ymm11, ymm15, %%NBLK_GP
 
         cmp     DWORD(%%NBLK_GP), 3
         jne     %%one_done
@@ -1541,9 +1338,9 @@ align_label
         sub     %%REM_GP, [p_state + _snow5g_nca4_bytes_processed + %%s*8]
         cmp     %%REM_GP, NCA4_CARRY_MIN_BYTES
         jae     %%carry_done
-        NCA4_RUN_CIPHER_X1 %%s, %%DIR, \
+        NCA4_RUN_CIPHER_X1 %%s, %%HASH_SRC, \
                 %%COUNTER_GP, %%REM_GP, r11, rdx, %%SRC1_GP, %%HK_PTR_GP, %%MASK_CIPHER_K, \
-                xmm0, xmm1, xmm2, xmm3, xmm6, xmm16, xmm17, xmm18, xmm19, xmm20, xmm21, NCA4_X1_TAIL_CT, OUTPUT
+                xmm0, xmm1, xmm2, xmm3, xmm6, xmm16, xmm17, xmm18, xmm19, xmm20, xmm21, NCA4_X1_TAIL_CT
         NCA4_RETIRE_LANE %%s, %%COUNTER_GP
 %if %%s == 0
         jmp     %%carry_done
@@ -1560,19 +1357,20 @@ align_label
 ;; Stage 3 - INIT||CIPHER interleave (one FRESH STASHED lane + one CARRIED CIPHER lane).
 ;;
 ;; State after macro call:
-;; FRESH lane   = initialized + AAD-seeded, phase CIPHER (decrypt also has saved digest).
+;; FRESH lane   = initialized + AAD-seeded, phase CIPHER.
 ;; CARRIED lane = advanced by NCA4_INIT_OVERLAP_ROUNDS blocks, still phase CIPHER.
 ;;
-;; Encrypt also hashes the carried lane's overlapped ciphertext into its persisted
+;; The carried lane's overlapped ciphertext is also hashed into its persisted
 ;; accumulator (polyval_acc) straight from registers, using the lane's half of the
-;; OOO key table; decrypt does not touch the accumulator here.
-;; Additional clobbers: zmm5-11, xmm16-21 (encrypt overlap hash: xmm5-xmm11, xmm18-xmm20).
+;; OOO key table.
+;; Additional clobbers: zmm5-11, xmm16-21 (overlap hash: xmm5-xmm11, xmm18-xmm20).
 ;; The byte-absorb helper's fixed register contract also applies (fresh lane AAD hash).
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-%macro NCA4_INIT_OVERLAP_CIPHER 30
+%macro NCA4_INIT_OVERLAP_CIPHER 29
 %define %%FRESH         %1      ;; [in] immediate: fresh lane to initialise (0 or 1)
 %assign %%CARRIED       (1 - %%FRESH) ;; opposite lane is always the carried CIPHER lane
-%define %%DIR           %2      ;; [in] ENCRYPT or DECRYPT
+%define %%HASH_SRC      %2      ;; [in] token OUTPUT (encrypt) or INPUT (decrypt), see NCA4_CHECK_HASH_SRC: hash the
+                                ;; carried lane's XOR result (OUTPUT) or its block loaded from src (INPUT)
 %define %%FR1           %3      ;; [in/out] xmm: fresh lane's FSM_R1 bank register
 %define %%FR2           %4      ;; [in/out] xmm: fresh lane's FSM_R2 bank register
 %define %%FR3           %5      ;; [in/out] xmm: fresh lane's FSM_R3 bank register
@@ -1600,8 +1398,6 @@ align_label
 %define %%T2            %27     ;; [clobbered] xmm/ymm scratch
 %define %%T3            %28     ;; [clobbered] xmm scratch
 %define %%T4            %29     ;; [clobbered] xmm/ymm scratch: key-halves XOR scratch
-%define %%HASH_SRC      %30     ;; [in] token INPUT or OUTPUT (see NCA4_CHECK_HASH_SRC): hash the carried
-                                ;; lane's block loaded from src (INPUT) or its XOR result (OUTPUT)
         NCA4_CHECK_HASH_SRC %%HASH_SRC
 
 ;; Packed state uses lane 0's register bank regardless of its FRESH/CARRIED role.
@@ -1665,9 +1461,9 @@ align_label
         ;; >= NCA4_CARRY_MIN_BYTES, i.e. a full block for every overlapped round.
         NCA4_STATE_MERGE_X2 %%L1R1, %%L1R2, %%L1R3, %%L1LA, %%L1LB, %%L1LC, %%L1LD, \
                 YWORD(%%L0R1), YWORD(%%L0R2), YWORD(%%L0R3), YWORD(%%L0LA), YWORD(%%L0LB), YWORD(%%L0LC), YWORD(%%L0LD)
-%ifidn %%DIR, ENCRYPT
-        ;; Encrypt: hash the carried lane's ciphertext from registers while it is
-        ;; produced, instead of reloading it from dst afterwards.  Round r's
+        ;; Hash the carried lane's ciphertext from registers while it is produced (the XOR
+        ;; result when encrypting, the loaded block when decrypting, which is read before the
+        ;; in-place store), instead of reloading it from dst afterwards.  Round r's
         ;; ciphertext (OVL_CT) is hashed at the top of the next iteration (lag 1) with
         ;; the carried lane's half of the OOO key table.  Blocks 0..7 use HK^8..HK^1
         ;; and blocks 8..14 use HK^7..HK^1, each group followed by a reduction; the
@@ -1686,10 +1482,11 @@ align_label
 %define %%OVL_D         xmm18
 %define %%OVL_CT        xmm19
 %define %%OVL_RED       xmm20
+;; The hash reads OVL_CT: OUTPUT XORs into it, INPUT into OVL_D (dead here) so OVL_CT keeps the loaded block.
 %ifidn %%HASH_SRC, OUTPUT
 %define %%OVL_OUT       %%OVL_CT
 %else
-%define %%OVL_OUT       %%OVL_D        ;; OVL_D is dead here: the XOR result keeps OVL_CT = loaded block
+%define %%OVL_OUT       %%OVL_D
 %endif
         vmovdqu64       %%OVL_ACC, [p_state + _snow5g_nca4_polyval_acc + %%CARRIED*16]
         vpxorq          %%OVL_LO, %%OVL_LO, %%OVL_LO
@@ -1748,25 +1545,6 @@ align_label
         jmp     %%ovl_entry
 align_label
 %%ovl_done:
-%else
-        mov     DWORD(%%INIT_ROUNDS_OVERLAP), NCA4_INIT_OVERLAP_ROUNDS
-align_loop
-%%ovl_pair_loop:
-%if %%FRESH == 0
-        NCA4_CIPHER_LANE_PAIR YWORD(%%L0R1), YWORD(%%L0R2), YWORD(%%L0R3), \
-                YWORD(%%L0LA), YWORD(%%L0LB), YWORD(%%L0LC), YWORD(%%L0LD), \
-                YWORD(%%T1), YWORD(%%T2), %%SRC_GP, %%DST_GP, %%SRC_GP, %%DST_GP, %%OFF_GP, %%MASK_FRESH_K, LANE1_ONLY, \
-                YWORD(%%T4), YWORD(%%T0)
-%else
-        NCA4_CIPHER_LANE_PAIR YWORD(%%L0R1), YWORD(%%L0R2), YWORD(%%L0R3), \
-                YWORD(%%L0LA), YWORD(%%L0LB), YWORD(%%L0LC), YWORD(%%L0LD), \
-                YWORD(%%T1), YWORD(%%T2), %%SRC_GP, %%DST_GP, %%SRC_GP, %%DST_GP, %%OFF_GP, %%MASK_FRESH_K, LANE0_ONLY, \
-                YWORD(%%T4), YWORD(%%T0)
-%endif
-        add     %%OFF_GP, 16
-        dec     DWORD(%%INIT_ROUNDS_OVERLAP)
-        jnz     %%ovl_pair_loop
-%endif
         ;; Split packed state back into per-lane X1 banks.
         NCA4_STATE_SPLIT_X2 %%L1R1, %%L1R2, %%L1R3, %%L1LA, %%L1LB, %%L1LC, %%L1LD, \
                 YWORD(%%L0R1), YWORD(%%L0R2), YWORD(%%L0R3), YWORD(%%L0LA), YWORD(%%L0LB), YWORD(%%L0LC), YWORD(%%L0LD)
@@ -1814,13 +1592,6 @@ align_label
         NCA4_HASH_AAD_LANE %%FRESH, %%REM_GP, %%KEY_GP, %%OFF_GP, NCA4_ABSORB_HK1, NCA4_ABSORB_KK1, NCA4_ABSORB_ACC, %%T0
         mov     qword [p_state + _snow5g_nca4_bytes_processed + %%FRESH*8], 0
         mov     qword [p_state + _snow5g_nca4_phase + %%FRESH*8], NCA4_PHASE_CIPHER
-%ifidn %%DIR, DECRYPT
-        NCA4_POLYVAL_LANE %%FRESH, _snow5g_args_in, \
-                %%REM_GP, %%KEY_GP, %%OFF_GP, %%INIT_ROUNDS_OVERLAP, %%SRC_GP, NCA4_ABSORB_HK1, NCA4_ABSORB_KK1, NCA4_ABSORB_ACC, %%T0, %%T1, %%T2, %%T3, %%T4, xmm5, \
-                xmm10, zmm11, zmm7, xmm16, xmm17, xmm18, xmm19, xmm20, xmm21
-        vmovdqa64 %%T0, [rsp + _digest_nca4 + %%FRESH*16]
-        vmovdqu64 [p_state + _snow5g_nca4_digest + %%FRESH*16], %%T0
-%endif
 %endmacro
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -2004,9 +1775,6 @@ align_label
         vmovdqa [rsp + _xmm_save_nca4 + 16 * 9], xmm15
 %endif
         mov     [rsp + _rsp_save_nca4], rax
-%ifdef SAFE_DATA
-        mov     dword [rsp + _scratch_used_nca4], 0
-%endif
 %endmacro
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -2016,17 +1784,7 @@ align_label
 %define %%ZERO %1 ;; [clobbered] zmm: zero for stack clearing
 %ifdef SAFE_DATA
         vpxorq          %%ZERO, %%ZERO, %%ZERO
-%assign %%lane 0
-%rep 2
-        test    dword [rsp + _scratch_used_nca4], (NCA4_SCRATCH_HK4 << %%lane)
-        jz      %%hk4_cleared_ %+ %%lane
-        vmovdqa32       [rsp + _hk_x2 + %%lane*NCA4_HK4_STRIDE], %%ZERO
-        vmovdqa32       [rsp + _hk_x2 + %%lane*NCA4_HK4_STRIDE + HKeyGap], %%ZERO
-align_label
-%%hk4_cleared_ %+ %%lane:
-%assign %%lane (%%lane + 1)
-%endrep
-        ;; Encrypt leaves the survivor's partial finalize (keyed with its Q/P) here.
+        ;; Holds the survivor's partial finalize (keyed with its Q/P).
         vmovdqa32       [rsp + _digest_nca4], YWORD(%%ZERO)
         vmovdqa32       [rsp + _keystream_nca4], YWORD(%%ZERO)
         clear_scratch_zmms_asm
@@ -2103,7 +1861,7 @@ align_label
         mov     [state + _snow5g_nca4_msg_len + %%LANE_OUT*8], %%TMP_GP
 %endmacro
 
-%macro SUBMIT_JOB_SNOW5G_NCA4_X2 44
+%macro SUBMIT_JOB_SNOW5G_NCA4_X2 39
 %define %%DIR            %1      ;; [in] ENCRYPT or DECRYPT
 %define %%LANE_GP        %2      ;; [clobbered] gp: allocated lane index scratch
 %define %%TMP_GP         %3      ;; [clobbered] gp: opposite-lane scratch
@@ -2131,23 +1889,25 @@ align_label
 %define %%T3             %25     ;; [clobbered] xmm scratch
 %define %%FOLD_LEN_GP    %26     ;; [clobbered] gp: 64B-group count
 %define %%TAIL_GP        %27     ;; [clobbered] gp: HK table pointer / tail bytes
-%define %%HKN            %28     ;; [clobbered] xmm/zmm: rolling HK^n
-%define %%ZBUILD         %29     ;; [clobbered] zmm: HK powers assembly
-%define %%HASH4_T6       %30     ;; [clobbered] zmm: HASH_4_OR_8 extra scratch
-%define %%FIN0           %31     ;; [clobbered] xmm: finalize scratch / lane-1 split FSM_R2 bank
-%define %%FIN1           %32     ;; [clobbered] xmm: finalize scratch / lane-1 split FSM_R3 bank
-%define %%FIN2           %33     ;; [clobbered] xmm: finalize scratch
-%define %%FIN3           %34     ;; [clobbered] xmm: finalize scratch
-%define %%FIN4           %35     ;; [clobbered] xmm: finalize scratch
-%define %%FIN5           %36     ;; [clobbered] xmm: finalize scratch
-%define %%L1_FSM_R1      %37     ;; [out] xmm: lane-1 split FSM_R1 bank register
-%define %%L1_LFSR_A_LDQ  %38     ;; [out] xmm: lane-1 split LFSR_A_LDQ bank register
-%define %%L1_LFSR_A_HDQ  %39     ;; [out] xmm: lane-1 split LFSR_A_HDQ bank register
-%define %%L1_LFSR_B_LDQ  %40     ;; [out] xmm: lane-1 split LFSR_B_LDQ bank register
-%define %%L1_LFSR_B_HDQ  %41     ;; [out] xmm: lane-1 split LFSR_B_HDQ bank register
-%define %%DST_GP         %42     ;; [clobbered] gp: lane 0 dst pointer / carried-lane dst scratch
-%define %%MASK_FRESH_K   %43     ;; [clobbered] k register: fresh-lane-only feedback mask
-%define %%DST1_GP        %44     ;; [clobbered] gp: lane 1 dst pointer
+%define %%HKN           %28     ;; [clobbered] xmm/zmm: rolling HK^n
+%define %%HASH4_T6       %29     ;; [clobbered] zmm: key table build scratch
+%define %%FIN0           %30     ;; [clobbered] xmm: lane-1 split FSM_R2 bank
+%define %%FIN1           %31     ;; [clobbered] xmm: lane-1 split FSM_R3 bank
+%define %%L1_FSM_R1      %32     ;; [out] xmm: lane-1 split FSM_R1 bank register
+%define %%L1_LFSR_A_LDQ  %33     ;; [out] xmm: lane-1 split LFSR_A_LDQ bank register
+%define %%L1_LFSR_A_HDQ  %34     ;; [out] xmm: lane-1 split LFSR_A_HDQ bank register
+%define %%L1_LFSR_B_LDQ  %35     ;; [out] xmm: lane-1 split LFSR_B_LDQ bank register
+%define %%L1_LFSR_B_HDQ  %36     ;; [out] xmm: lane-1 split LFSR_B_HDQ bank register
+%define %%DST_GP         %37     ;; [clobbered] gp: lane 0 dst pointer / carried-lane dst scratch
+%define %%MASK_FRESH_K   %38     ;; [clobbered] k register: fresh-lane-only feedback mask
+%define %%DST1_GP        %39     ;; [clobbered] gp: lane 1 dst pointer
+
+;; The hashed bytes are the ciphertext: the output when encrypting, the input when decrypting.
+%ifidn %%DIR, ENCRYPT
+%define %%HASH_SRC       OUTPUT
+%else
+%define %%HASH_SRC       INPUT
+%endif
 
         SNOW5G_NCA4_FUNC_START
 
@@ -2192,18 +1952,6 @@ align_label
         mov     qword [p_state + _snow5g_nca4_bytes_processed + 8], 0
         mov     qword [p_state + _snow5g_nca4_phase + 0], NCA4_PHASE_CIPHER
         mov     qword [p_state + _snow5g_nca4_phase + 8], NCA4_PHASE_CIPHER
-%ifidn %%DIR, DECRYPT
-        NCA4_POLYVAL_LANE 0, _snow5g_args_in, \
-                %%REM_GP, %%FOLD_PTR_GP, %%MSG_LEN_GP, %%COUNTER_GP, %%TAIL_GP, %%HK1, %%KK1, %%ACC, XWORD(%%T0), XWORD(%%T1), %%T2, %%T3, XWORD(%%T4), XWORD(%%T5), \
-                %%HKN, %%ZBUILD, %%HASH4_T6, %%FIN0, %%FIN1, %%FIN2, %%FIN3, %%FIN4, %%FIN5
-        vmovdqa64       XWORD(%%T0), [rsp + _digest_nca4 + 0*16]
-        vmovdqu64       [p_state + _snow5g_nca4_digest + 0*16], XWORD(%%T0)
-        NCA4_POLYVAL_LANE 1, _snow5g_args_in, \
-                %%REM_GP, %%FOLD_PTR_GP, %%MSG_LEN_GP, %%COUNTER_GP, %%TAIL_GP, %%HK1, %%KK1, %%ACC, XWORD(%%T0), XWORD(%%T1), %%T2, %%T3, XWORD(%%T4), XWORD(%%T5), \
-                %%HKN, %%ZBUILD, %%HASH4_T6, %%FIN0, %%FIN1, %%FIN2, %%FIN3, %%FIN4, %%FIN5
-        vmovdqa64       XWORD(%%T0), [rsp + _digest_nca4 + 1*16]
-        vmovdqu64       [p_state + _snow5g_nca4_digest + 1*16], XWORD(%%T0)
-%endif
         jmp     %%do_joint_carry
 
 align_label
@@ -2215,20 +1963,20 @@ align_label
         test    %%LANE_GP, %%LANE_GP
         jnz     %%fresh_is_l1
 
-        NCA4_INIT_OVERLAP_CIPHER 0, %%DIR, XWORD(%%FSM_R1), XWORD(%%FSM_R2), XWORD(%%FSM_R3), XWORD(%%LFSR_A_LDQ), XWORD(%%LFSR_A_HDQ), XWORD(%%LFSR_B_LDQ), XWORD(%%LFSR_B_HDQ), \
+        NCA4_INIT_OVERLAP_CIPHER 0, %%HASH_SRC, XWORD(%%FSM_R1), XWORD(%%FSM_R2), XWORD(%%FSM_R3), XWORD(%%LFSR_A_LDQ), XWORD(%%LFSR_A_HDQ), XWORD(%%LFSR_B_LDQ), XWORD(%%LFSR_B_HDQ), \
                 %%L1_FSM_R1, %%FIN0, %%FIN1, %%L1_LFSR_A_LDQ, %%L1_LFSR_A_HDQ, %%L1_LFSR_B_LDQ, %%L1_LFSR_B_HDQ, \
-                %%LANE_GP, %%DST_GP, %%FOLD_PTR_GP, %%REM_GP, %%COUNTER_GP, %%MSG_LEN_GP, %%MASK_K2, %%MASK_FRESH_K, XWORD(%%T0), XWORD(%%T1), %%T2, %%T3, XWORD(%%T4), OUTPUT
+                %%LANE_GP, %%DST_GP, %%FOLD_PTR_GP, %%REM_GP, %%COUNTER_GP, %%MSG_LEN_GP, %%MASK_K2, %%MASK_FRESH_K, XWORD(%%T0), XWORD(%%T1), %%T2, %%T3, XWORD(%%T4)
         jmp     %%do_joint_carry
 
 align_label
 %%fresh_is_l1:
-        NCA4_INIT_OVERLAP_CIPHER 1, %%DIR, %%L1_FSM_R1, %%FIN0, %%FIN1, %%L1_LFSR_A_LDQ, %%L1_LFSR_A_HDQ, %%L1_LFSR_B_LDQ, %%L1_LFSR_B_HDQ, \
+        NCA4_INIT_OVERLAP_CIPHER 1, %%HASH_SRC, %%L1_FSM_R1, %%FIN0, %%FIN1, %%L1_LFSR_A_LDQ, %%L1_LFSR_A_HDQ, %%L1_LFSR_B_LDQ, %%L1_LFSR_B_HDQ, \
                 XWORD(%%FSM_R1), XWORD(%%FSM_R2), XWORD(%%FSM_R3), XWORD(%%LFSR_A_LDQ), XWORD(%%LFSR_A_HDQ), XWORD(%%LFSR_B_LDQ), XWORD(%%LFSR_B_HDQ), \
-                %%LANE_GP, %%DST_GP, %%FOLD_PTR_GP, %%REM_GP, %%COUNTER_GP, %%MSG_LEN_GP, %%MASK_K2, %%MASK_FRESH_K, XWORD(%%T0), XWORD(%%T1), %%T2, %%T3, XWORD(%%T4), OUTPUT
+                %%LANE_GP, %%DST_GP, %%FOLD_PTR_GP, %%REM_GP, %%COUNTER_GP, %%MSG_LEN_GP, %%MASK_K2, %%MASK_FRESH_K, XWORD(%%T0), XWORD(%%T1), %%T2, %%T3, XWORD(%%T4)
 
 align_label
 %%do_joint_carry:
-        NCA4_SCHED_JOINT_CARRY %%DIR, %%REM_GP, %%FOLD_LEN_GP, %%TMP_GP, %%LANE_GP, %%DST_GP, %%FOLD_PTR_GP, %%DST1_GP, %%COUNTER_GP, %%MASK_K1, \
+        NCA4_SCHED_JOINT_CARRY %%HASH_SRC, %%REM_GP, %%FOLD_LEN_GP, %%TMP_GP, %%LANE_GP, %%DST_GP, %%FOLD_PTR_GP, %%DST1_GP, %%COUNTER_GP, %%MASK_K1, \
                 %%FSM_R1, %%FSM_R2, %%FSM_R3, %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, \
                 %%L1_FSM_R1, %%FIN0, %%FIN1, %%L1_LFSR_A_LDQ, %%L1_LFSR_A_HDQ, %%L1_LFSR_B_LDQ, %%L1_LFSR_B_HDQ
         jmp     %%exit_submit
@@ -2279,6 +2027,13 @@ align_label
 %define %%LFSR_B_LDQ_L1 %34     ;; [in/out] xmm: lane 1 LFSR_B_LDQ bank register
 %define %%LFSR_B_HDQ_L1 %35     ;; [in/out] xmm: lane 1 LFSR_B_HDQ bank register
 
+;; The hashed bytes are the ciphertext: the output when encrypting, the input when decrypting.
+%ifidn %%DIR, ENCRYPT
+%define %%HASH_SRC      OUTPUT
+%else
+%define %%HASH_SRC      INPUT
+%endif
+
         SNOW5G_NCA4_FUNC_START
 
         xor     job_rax, job_rax
@@ -2302,14 +2057,6 @@ align_label
         NCA4_HASH_AAD_LANE 0, %%JOB_GP, %%KEY_GP, %%AAD_LEN_GP, %%HK1, %%KK1, %%ACC, %%T0
         mov     qword [p_state + _snow5g_nca4_phase + 0], NCA4_PHASE_CIPHER
         mov     qword [p_state + _snow5g_nca4_bytes_processed + 0], 0
-%ifidn %%DIR, DECRYPT
-        ;; Hash + finalize the whole input before any in-place cipher; keep tag in OOO.
-        NCA4_POLYVAL_LANE 0, _snow5g_args_in, \
-                %%JOB_GP, %%KEY_GP, %%AAD_LEN_GP, %%LOOP_CNT_GP, %%TAIL_GP, %%HK1, %%KK1, %%ACC, %%T0, %%T1, %%T2, %%T3, xmm4, xmm5, \
-                xmm10, zmm11, zmm7, %%FIN0, %%FIN1, %%FIN2, %%FIN3, %%FIN4, %%FIN5
-        vmovdqa64 %%T0, [rsp + _digest_nca4 + 0*16]
-        vmovdqu64 [p_state + _snow5g_nca4_digest + 0*16], %%T0
-%endif
         jmp     %%lane0_cipher
 align_label
 %%lane0_check_cipher:
@@ -2318,9 +2065,9 @@ align_label
 
 align_label
 %%lane0_cipher:
-        NCA4_RUN_CIPHER_X1 0, %%DIR, \
+        NCA4_RUN_CIPHER_X1 0, %%HASH_SRC, \
                 %%LOOP_CNT_GP, %%JOB_GP, %%AAD_LEN_GP, %%TAIL_GP, %%KEY_GP, %%FOLD_LEN_GP, %%MASK_NOFB_K, \
-                %%T0, %%T1, %%T2, %%T3, %%ACC, %%FIN0, %%FIN1, %%FIN2, %%FIN3, %%FIN4, %%FIN5, NCA4_X1_TAIL_CT, OUTPUT
+                %%T0, %%T1, %%T2, %%T3, %%ACC, %%FIN0, %%FIN1, %%FIN2, %%FIN3, %%FIN4, %%FIN5, NCA4_X1_TAIL_CT
         ;; lane 0 is done, retire it and return its job.
         mov     job_rax, [p_state + _snow5g_job_in_lane]
         or      dword [job_rax + _status], IMB_STATUS_COMPLETED
@@ -2341,19 +2088,11 @@ align_label
         NCA4_HASH_AAD_LANE 1, %%JOB_GP, %%KEY_GP, %%AAD_LEN_GP, %%HK1, %%KK1, %%ACC, %%T0
         mov     qword [p_state + _snow5g_nca4_phase + 8], NCA4_PHASE_CIPHER
         mov     qword [p_state + _snow5g_nca4_bytes_processed + 8], 0
-%ifidn %%DIR, DECRYPT
-        ;; Hash + finalize the whole input before any in-place cipher; keep tag in OOO.
-        NCA4_POLYVAL_LANE 1, _snow5g_args_in, \
-                %%JOB_GP, %%KEY_GP, %%AAD_LEN_GP, %%LOOP_CNT_GP, %%TAIL_GP, %%HK1, %%KK1, %%ACC, %%T0, %%T1, %%T2, %%T3, xmm4, xmm5, \
-                xmm10, zmm11, zmm7, %%FIN0, %%FIN1, %%FIN2, %%FIN3, %%FIN4, %%FIN5
-        vmovdqa64 %%T0, [rsp + _digest_nca4 + 1*16]
-        vmovdqu64 [p_state + _snow5g_nca4_digest + 1*16], %%T0
-%endif
 align_label
 %%lane1_cipher:
-        NCA4_RUN_CIPHER_X1 1, %%DIR, \
+        NCA4_RUN_CIPHER_X1 1, %%HASH_SRC, \
                 %%LOOP_CNT_GP, %%JOB_GP, %%AAD_LEN_GP, %%TAIL_GP, %%KEY_GP, %%FOLD_LEN_GP, %%MASK_NOFB_K, \
-                %%T0, %%T1, %%T2, %%T3, %%ACC, %%FIN0, %%FIN1, %%FIN2, %%FIN3, %%FIN4, %%FIN5, NCA4_X1_TAIL_CT, OUTPUT
+                %%T0, %%T1, %%T2, %%T3, %%ACC, %%FIN0, %%FIN1, %%FIN2, %%FIN3, %%FIN4, %%FIN5, NCA4_X1_TAIL_CT
 
         ;; lane 1 is done
         mov     job_rax, [p_state + _snow5g_job_in_lane + 8]
@@ -2374,8 +2113,8 @@ MKGLOBAL(submit_job_snow5g_nca4_enc_vaes_avx512,function,internal)
 align_function
 submit_job_snow5g_nca4_enc_vaes_avx512:
         SUBMIT_JOB_SNOW5G_NCA4_X2 ENCRYPT, r8, r15, rax, ymm0, ymm12, ymm13, ymm14, ymm24, ymm25, ymm26, ymm27, ymm1, ymm4, ymm5, rcx, k1, k2, \
-                r10, r11, xmm9, xmm8, xmm6, xmm2, xmm3, rbx, rdx, xmm10, zmm11, zmm7, \
-                xmm16, xmm17, xmm18, xmm19, xmm20, xmm21, xmm15, xmm28, xmm29, xmm30, xmm31, r9, k3, rbp
+                r10, r11, xmm9, xmm8, xmm6, xmm2, xmm3, rbx, rdx, xmm10, zmm7, \
+                xmm16, xmm17, xmm15, xmm28, xmm29, xmm30, xmm31, r9, k3, rbp
         ret
 
 ;; flush_job_snow5g_nca4_enc_vaes_avx512(state) - encrypt queue
@@ -2392,8 +2131,8 @@ MKGLOBAL(submit_job_snow5g_nca4_dec_vaes_avx512,function,internal)
 align_function
 submit_job_snow5g_nca4_dec_vaes_avx512:
         SUBMIT_JOB_SNOW5G_NCA4_X2 DECRYPT, r8, r15, rax, ymm0, ymm12, ymm13, ymm14, ymm24, ymm25, ymm26, ymm27, ymm1, ymm4, ymm5, rcx, k1, k2, \
-                r10, r11, xmm9, xmm8, xmm6, xmm2, xmm3, rbx, rdx, xmm10, zmm11, zmm7, \
-                xmm16, xmm17, xmm18, xmm19, xmm20, xmm21, xmm15, xmm28, xmm29, xmm30, xmm31, r9, k3, rbp
+                r10, r11, xmm9, xmm8, xmm6, xmm2, xmm3, rbx, rdx, xmm10, zmm7, \
+                xmm16, xmm17, xmm15, xmm28, xmm29, xmm30, xmm31, r9, k3, rbp
         ret
 
 ;; flush_job_snow5g_nca4_dec_vaes_avx512(state) - decrypt queue

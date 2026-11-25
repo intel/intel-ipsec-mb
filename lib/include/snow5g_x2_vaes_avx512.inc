@@ -53,11 +53,6 @@ mksection .text
 %define arg3    r8
 %endif
 
-;; NCA4_CIPHER_LANE_PAIR lane mask values
-%define LANE0_ONLY      0
-%define LANE1_ONLY      1
-%define BOTH_LANES      2
-
 struc STACK
 _gpr_save:      resq    8
 %ifndef LINUX
@@ -512,59 +507,6 @@ align_loop
         vmovdqu32 XWORD(%%TMP), [r10 + %%OFFSET]
         vinserti32x4 %%TMP, %%TMP, [r11 + %%OFFSET], 1
         vpxorq  %%REG, %%REG, %%TMP
-%endmacro
-
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; NCA4 cipher: encrypt/decrypt 16 bytes per lane, clock FSM and update LFSR
-;; %%LANE_MASK: BOTH_LANES, LANE0_ONLY, or LANE1_ONLY
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-%macro NCA4_CIPHER_LANE_PAIR 18
-%define %%FSM_R1               %1   ;; [in/out] FSM R1 register
-%define %%FSM_R2               %2   ;; [in/out] FSM R2 register
-%define %%FSM_R3               %3   ;; [in/out] FSM R3 register
-%define %%LFSR_A_LDQ           %4   ;; [in/out] LFSR A low DQW
-%define %%LFSR_A_HDQ           %5   ;; [in/out] LFSR A high DQW
-%define %%LFSR_B_LDQ           %6   ;; [in/out] LFSR B low DQW
-%define %%LFSR_B_HDQ           %7   ;; [in/out] LFSR B high DQW
-%define %%TEMP1                %8   ;; [clobbered] temporary ymm register (holds the keystream)
-%define %%TEMP2                %9   ;; [clobbered] temporary ymm register
-%define %%SRC0                 %10  ;; [in] lane 0 src pointer (pre-loaded)
-%define %%DST0                 %11  ;; [in] lane 0 dst pointer (pre-loaded)
-%define %%SRC1                 %12  ;; [in] lane 1 src pointer (pre-loaded)
-%define %%DST1                 %13  ;; [in] lane 1 dst pointer (pre-loaded)
-%define %%OFFSET               %14  ;; [in] current byte offset into src/dst buffers
-%define %%KREG_INIT            %15  ;; [in] k-register mask for INIT phase, or 'none' (cipher phase: no feedback XOR)
-%define %%LANE_MASK            %16  ;; [in] BOTH_LANES, LANE0_ONLY, or LANE1_ONLY
-%define %%LFSR_A_NEW           %17  ;; [clobbered] ymm register for new LFSR_A_HDQ
-%define %%LFSR_B_NEW           %18  ;; [clobbered] ymm register for new LFSR_B_HDQ
-
-        vpaddw          %%TEMP1, %%LFSR_B_HDQ, %%FSM_R1
-        vpxord          %%TEMP1, %%TEMP1, %%FSM_R2
-
-        ;; Lane 0: load src, XOR with lower xmm keystream, store dst
-        ;; runs when LANE_MASK=LANE0_ONLY or BOTH_LANES
-%if %%LANE_MASK != LANE1_ONLY
-        vmovdqu32       XWORD(%%TEMP2), [%%SRC0 + %%OFFSET]
-        vpxord          XWORD(%%TEMP2), XWORD(%%TEMP1), XWORD(%%TEMP2)
-        vmovdqu32       [%%DST0 + %%OFFSET], XWORD(%%TEMP2)
-%endif
-
-        ;; Lane 1: extract upper xmm keystream, load src, XOR, store dst
-        ;; runs when LANE_MASK=LANE1_ONLY or BOTH_LANES
-%if %%LANE_MASK != LANE0_ONLY
-        vextracti32x4   XWORD(%%TEMP2), %%TEMP1, 1
-        vmovdqu32       XWORD(%%LFSR_A_NEW), [%%SRC1 + %%OFFSET]
-        vpxord          XWORD(%%TEMP2), XWORD(%%TEMP2), XWORD(%%LFSR_A_NEW)
-        vmovdqu32       [%%DST1 + %%OFFSET], XWORD(%%TEMP2)
-%endif
-
-        ;; TEMP1 keeps the full keystream for the init-phase LFSR feedback XOR
-        SNOW5G_FSM_CLOCK_2 %%FSM_R1, %%FSM_R2, %%FSM_R3, %%LFSR_A_HDQ, %%TEMP2, %%LFSR_A_NEW
-%ifidn %%KREG_INIT, none
-        SNOW5G_LFSR_UPDATE %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, %%LFSR_A_NEW, %%LFSR_B_NEW, none, none, %%TEMP2, %%TEMP1
-%else
-        SNOW5G_LFSR_UPDATE %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, %%LFSR_A_NEW, %%LFSR_B_NEW, %%TEMP1, %%KREG_INIT, %%TEMP2, %%TEMP1
-%endif
 %endmacro
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
