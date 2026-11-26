@@ -36,22 +36,6 @@ mksection .rodata
 default rel
 
 ;; NONLIN_FUN16 constants
-;; Byte masks for k7/k6
-align 8
-even_bytes_kmask:
-dq      0x5555555555555555
-odd_bytes_kmask:
-dq      0xAAAAAAAAAAAAAAAA
-
-;; Byte i <- byte i + 1 (odd bytes to even slots) / byte i <- byte i - 1
-;; (even bytes to odd slots), within each 128-bit lane
-align 64
-shuf_odd_to_even:
-times 4 db 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 15
-align 64
-shuf_even_to_odd:
-times 4 db 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14
-
 ;; S0(x) = (S0_q_mat * q) ^ S0_r_tab[r], where q = x1 ^ P1[x2], r = x2 ^ P2[q]
 ;; - S0_q_mat:    affine matrix for Rotl5(q << 4) (ignores the high nibble of q)
 ;; - S0_r_tab[r] = Rotl5((P3[r] << 4) | r), replicated for vpermb
@@ -67,6 +51,13 @@ times 8 dq 0x0001020408000000
 align 64
 S1_out_mat:
 times 8 dq 0x6973993a7fb45c4d
+
+;; Selects the odd bytes of each dword (S0 bytes of R1/R2) in vpternlogd
+align 4
+S0_bytes_dmask:
+dd      0xFF00FF00
+hi16_dmask:
+dd      0xFFFF0000
 
 ;; Rotate each dword left by 8/16/24 bits
 align 64
@@ -697,72 +688,71 @@ mksection .text
 %define %%ZTMP6     %13 ; [clobbered] Temporary ZMM register
 %define %%W         %14 ; [out] ZMM register to contain W for all lanes
 
-%define %%W1 %%ZTMP5
-%define %%W2 %%ZTMP6
-
 %if (%0 == 14)
         vpxorq  %%W, %%X0, %%R1
         vpaddd  %%W, %%R2    ; W = (BRC_X0 ^ F_R1) + F_R2
 %endif
 
-        vpaddd  %%W1, %%R1, %%X1    ; W1 = F_R1 + BRC_X1
-        vpxorq  %%W2, %%R2, %%X2    ; W2 = F_R2 ^ BRC_X2
+        ; P = W1L || W2H and Q = W2L || W1H are only used by L1/L2.
+        ; Since L1/L2 commute with rotations, rotate P/Q by 16 bits first:
+        ; P' = rot16(P) and Q' = rot16(Q). These are direct word selects
+        ; from W1/W2, avoiding vpshldd.
+        ; (0xD8 selects C ? B : A; 0xE4 selects C ? A : B)
+        vpaddd  %%ZTMP1, %%R1, %%X1             ; W1 = F_R1 + BRC_X1
+        vpxorq  %%ZTMP2, %%R2, %%X2             ; W2 = F_R2 ^ BRC_X2
+        vmovdqa64 %%ZTMP5, %%ZTMP1
+        vpternlogd %%ZTMP1, %%ZTMP2, [rel hi16_dmask]{1to16}, 0xD8 ; P' = W2H:W1L
+        vpternlogd %%ZTMP2, %%ZTMP5, [rel hi16_dmask]{1to16}, 0xD8 ; Q' = W1H:W2L
 
-        vpshldd %%ZTMP1, %%W1, %%W2, 16
-        vpshldd %%ZTMP2, %%W2, %%W1, 16
-
-        ; L1/L2, with the rotations by multiples of 8 done by vpshufb
-        ; ZTMP1 = U = L1(P) = P ^ rot24(P) ^ rot2(P ^ rot8(P) ^ rot16(P))
+        ; U' = rot8(L1(P)) = rot24(L1(P'))
+        ;    = rot16(P') ^ rot24(P') ^ rot2(P' ^ rot8(P') ^ rot24(P'))
+        ; (rotated by 8 so that the S0 bytes of U' are the even bytes)
         vpshufb     %%ZTMP3, %%ZTMP1, [rel rotl8_shuf]
-        vpshufb     %%ZTMP4, %%ZTMP1, [rel rotl16_shuf]
+        vpshufb     %%ZTMP4, %%ZTMP1, [rel rotl24_shuf]
         vpternlogq  %%ZTMP3, %%ZTMP1, %%ZTMP4, 0x96 ; (A ^ B) ^ C
         vprold      %%ZTMP3, %%ZTMP3, 2
-        vpshufb     %%ZTMP4, %%ZTMP1, [rel rotl24_shuf]
-        vpternlogq  %%ZTMP1, %%ZTMP3, %%ZTMP4, 0x96 ; (A ^ B) ^ C
+        vpshufb     %%ZTMP1, %%ZTMP1, [rel rotl16_shuf]
+        vpternlogq  %%ZTMP1, %%ZTMP3, %%ZTMP4, 0x96 ; ZTMP1 = U'
 
-        ; ZTMP2 = V = L2(Q) = Q ^ rot8(Q) ^ rot30(Q ^ rot16(Q) ^ rot24(Q))
+        ; ZTMP2 = V = L2(Q) = rot16(L2(Q'))
+        ;   = rot16(Q') ^ rot24(Q') ^ rot30(Q' ^ rot8(Q') ^ rot16(Q'))
         vpshufb     %%ZTMP3, %%ZTMP2, [rel rotl16_shuf]
-        vpshufb     %%ZTMP4, %%ZTMP2, [rel rotl24_shuf]
-        vpternlogq  %%ZTMP3, %%ZTMP2, %%ZTMP4, 0x96 ; (A ^ B) ^ C
-        vprold      %%ZTMP3, %%ZTMP3, 30
         vpshufb     %%ZTMP4, %%ZTMP2, [rel rotl8_shuf]
-        vpternlogq  %%ZTMP2, %%ZTMP3, %%ZTMP4, 0x96 ; (A ^ B) ^ C
+        vpternlogq  %%ZTMP4, %%ZTMP2, %%ZTMP3, 0x96 ; (A ^ B) ^ C
+        vprold      %%ZTMP4, %%ZTMP4, 30
+        vpshufb     %%ZTMP2, %%ZTMP2, [rel rotl24_shuf]
+        vpternlogq  %%ZTMP2, %%ZTMP3, %%ZTMP4, 0x96 ; ZTMP2 = V
 
-        ; S-boxes: S0 on the odd bytes and S1 on the even bytes of U and V.
-        ; Gather all S0 inputs into A and all S1 inputs into B, apply the
-        ; S-boxes, then scatter the results back into R1/R2.
-        ; k6/k7 are free in all callers of this macro.
-        kmovq   k7, [rel even_bytes_kmask]
-        kmovq   k6, [rel odd_bytes_kmask]
-
-        ; ZTMP3 = A = U odd bytes + V odd bytes (in the even slots)
-        ; ZTMP2 = B = V even bytes + U even bytes (in the odd slots)
-        vmovdqa64 %%ZTMP3, %%ZTMP1
-        vpshufb %%ZTMP3{k7}, %%ZTMP2, [rel shuf_odd_to_even]
-        vpshufb %%ZTMP2{k6}, %%ZTMP1, [rel shuf_even_to_odd]
+        ; S-boxes: S0 on the odd bytes and S1 on the even bytes of U and V,
+        ; i.e. on the even bytes of U' and the odd bytes of V for S0.
+        ; A = U' even bytes + V odd bytes (all S0 inputs)
+        ; B = U' odd bytes + V even bytes (all S1 inputs)
+        vmovdqa64   %%ZTMP3, %%ZTMP1
+        vpternlogd  %%ZTMP1, %%ZTMP2, [rel S0_bytes_dmask]{1to16}, 0xD8 ; A
+        vpternlogd  %%ZTMP2, %%ZTMP3, [rel S0_bytes_dmask]{1to16}, 0xD8 ; B
 
         ; S0(A) = (S0_q_mat * q) ^ S0_r_tab[r]
         ; No nibble masking needed: vpermb only uses index bits 5:0 (tables
         ; are replicated 4x) and S0_q_mat ignores the high nibble of q.
-        vpsrlq  %%ZTMP4, %%ZTMP3, 4                             ; x1
-        vpermb  %%ZTMP5, %%ZTMP3, [rel P1]                      ; P1[x2]
+        vpsrlq  %%ZTMP4, %%ZTMP1, 4                             ; x1
+        vpermb  %%ZTMP5, %%ZTMP1, [rel P1]                      ; P1[x2]
         vpxorq  %%ZTMP4, %%ZTMP4, %%ZTMP5                       ; q
         vpermb  %%ZTMP5, %%ZTMP4, [rel P2]                      ; P2[q]
-        vpxorq  %%ZTMP3, %%ZTMP3, %%ZTMP5                       ; r
-        vpermb  %%ZTMP5, %%ZTMP3, [rel S0_r_tab]
+        vpxorq  %%ZTMP1, %%ZTMP1, %%ZTMP5                       ; r
+        vpermb  %%ZTMP5, %%ZTMP1, [rel S0_r_tab]
         vgf2p8affineqb %%ZTMP4, %%ZTMP4, [rel S0_q_mat], 0x00
-        vpxorq  %%ZTMP3, %%ZTMP4, %%ZTMP5                       ; S0(A)
+        vpxorq  %%ZTMP1, %%ZTMP4, %%ZTMP5                       ; S0(A)
 
         ; S1(B)
         vgf2p8affineqb    %%ZTMP2, %%ZTMP2, [rel Aes_to_Zuc], 0x00
         vgf2p8affineinvqb %%ZTMP2, %%ZTMP2, [rel S1_out_mat], 0x55 ; S1(B)
 
-        ; R1 = S0(A) odd bytes + S1(B) odd bytes (in the even slots)
-        ; R2 = S1(B) even bytes + S0(A) even bytes (in the odd slots)
-        vmovdqa64 %%R1, %%ZTMP3
-        vpshufb %%R1{k7}, %%ZTMP2, [rel shuf_odd_to_even]
-        vpshufb %%ZTMP2{k6}, %%ZTMP3, [rel shuf_even_to_odd]
-        vmovdqa64 %%R2, %%ZTMP2
+        ; R2 = S0(A) odd bytes + S1(B) even bytes
+        ; R1 = rot24(S1(B) odd bytes + S0(A) even bytes), undoing the rot8
+        vmovdqa64   %%R2, %%ZTMP1
+        vpternlogd  %%R2, %%ZTMP2, [rel S0_bytes_dmask]{1to16}, 0xE4
+        vpternlogd  %%ZTMP1, %%ZTMP2, [rel S0_bytes_dmask]{1to16}, 0xD8
+        vpshufb     %%R1, %%ZTMP1, [rel rotl24_shuf]
 %endmacro
 
 ;
@@ -1049,9 +1039,11 @@ mksection .text
 %define %%MASK31        %4 ; [in] ZMM register containing 0x7FFFFFFF's in all dwords
 %define %%N_BITS        %5 ; [immediate] Number of bits to rotate for each dword
 
-        vpslld     %%ZTMP, %%IN, %%N_BITS
-        vpsrld     %%OUT, %%IN, (31 - %%N_BITS)
-        vpternlogq %%OUT, %%ZTMP, %%MASK31, 0xA8 ; (A | B) & C
+        ; One shift instead of two (vector shifts and rotates have a single
+        ; port): (IN << N) | (2*IN >> (32 - N)), with 2*IN from an addition
+        vpaddd     %%ZTMP, %%IN, %%IN
+        vpshldd    %%OUT, %%IN, %%ZTMP, %%N_BITS
+        vpandd     %%OUT, %%OUT, %%MASK31
 %endmacro
 
 ;
@@ -1130,7 +1122,7 @@ mksection .text
 ; - LFSR update: s16 written to LFSR_0's register (s0 is no longer needed).
 ;   The caller then rotates the register names (LFSR_NAMES_ROTATE).
 ;
-; Clobbers zmm1-zmm7, zmm9, zmm16, k6 and k7.
+; Clobbers zmm1-zmm7, zmm9, zmm16 and k7.
 ;
 %macro ZUC_ROUND16_REG 11
 %define %%R          %1  ; [constant] Round number 1..16 (selects the keystream slot)
@@ -1147,17 +1139,18 @@ mksection .text
 
         ;; Bit reorganization (X3 to zmm16), "H" = bits 30:15, "L" = bits 15:0
         ;; X0 = s15H || s14L
-        vpsrld  zmm9, LFSR_15, 15
-        vpslld  %%X0, LFSR_14, 16
-        vpshldd %%X0, zmm9, %%X0, 16
+        ;; Shifts by 1 done as additions (vector shifts and rotates have a
+        ;; single port). X0 = (2*s15 & 0xFFFF0000) | (s14 & 0xFFFF)
+        vpaddd  %%X0, LFSR_15, LFSR_15
+        vpternlogd %%X0, LFSR_14, [rel hi16_dmask]{1to16}, 0xE4 ; C ? A : B
         ;; X1 = s11L || s9H
-        vpslld  %%X1, LFSR_9, 1
+        vpaddd  %%X1, LFSR_9, LFSR_9
         vpshldd %%X1, LFSR_11, %%X1, 16
         ;; X2 = s7L || s5H
-        vpslld  %%X2, LFSR_5, 1
+        vpaddd  %%X2, LFSR_5, LFSR_5
         vpshldd %%X2, LFSR_7, %%X2, 16
         ;; X3 = s2L || s0H
-        vpslld  zmm16, LFSR_0, 1
+        vpaddd  zmm16, LFSR_0, LFSR_0
         vpshldd zmm16, LFSR_2, zmm16, 16
 
         ;; W = (X0 ^ R1) + R2 (zmm7), R1/R2 updated from X1/X2
@@ -2214,18 +2207,19 @@ ZUC_KEYGEN_SKIP8_16:
 %assign %%RND (%%RND + 1)
 %endrep
         ; 16 rotations restored the initial names, so the rows go back to the
-        ; rows they were loaded from. Only lanes in LANE_MASK are written: the
-        ; other lanes' rows were updated in the registers but are discarded.
+        ; rows they were loaded from. All callers pass a full lane mask, so the
+        ; state is stored unmasked: the next CIPHER64B reloads it with full
+        ; loads, and those can only be forwarded from unmasked stores.
 %assign %%I 0
 %rep 16
-        vmovdqa32 [%%STATE + ((%%I + 1) % 16)*64]{%%LANE_MASK}, LFSR_ %+ %%I
+        vmovdqa64 [%%STATE + ((%%I + 1) % 16)*64], LFSR_ %+ %%I
 %assign %%I (%%I + 1)
 %endrep
 
 align_label
 %%exit_loop_cipher:
-        vmovdqa32   [%%STATE + OFS_R1]{%%LANE_MASK}, %%R1
-        vmovdqa32   [%%STATE + OFS_R2]{%%LANE_MASK}, %%R2
+        vmovdqa64   [%%STATE + OFS_R1], %%R1
+        vmovdqa64   [%%STATE + OFS_R2], %%R2
 
 %assign %%I 0
 %assign %%IDX 16
@@ -2266,7 +2260,13 @@ align_label
 %endif
 %endif
         mov     APPEND(r, k), [pIn + i]
+%if %%LAST_ROUND == 0
+        ; Full block: all 64 bytes of every lane (BYTE_MASK is all ones), so
+        ; no masked load is needed
+        vmovdqu64 APPEND(zmm, j), [APPEND(r, k) + %%OFFSET]
+%else
         vmovdqu8 APPEND(zmm, j){%%BYTE_MASK}{z}, [APPEND(r, k) + %%OFFSET]
+%endif
 %assign k 12 + ((j + 1) % 3)
 %assign j (j + 1)
 %assign i (i + 8)
@@ -2306,7 +2306,12 @@ align_label
 %endif
 %endif
         mov     APPEND(r, k), [pOut + i]
+%if %%LAST_ROUND == 0
+        ; Full block: unmasked store (see the loads above)
+        vmovdqu64 [APPEND(r, k) + %%OFFSET], APPEND(zmm, j)
+%else
         vmovdqu8 [APPEND(r, k) + %%OFFSET]{%%BYTE_MASK}, APPEND(zmm, j)
+%endif
 %if %0 == 16
 %%skip_output_ %+ j:
 %endif
