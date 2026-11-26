@@ -28,6 +28,9 @@ struc STACKFRAME
 _rsp_save:      resq    1
 _job_save:      resq    1
 _gpr_save:      resq    4
+%ifndef LINUX
+_xmm_save:      resq    20
+%endif
 endstruc
 
 %ifdef LINUX
@@ -1462,6 +1465,19 @@ align_label
         mov             [rsp + _gpr_save + 2*8], rbx
         mov             [rsp + _gpr_save + 3*8], rbp
 
+%ifndef LINUX
+        vmovdqu         [rsp + _xmm_save + 0*16], xmm6
+        vmovdqu         [rsp + _xmm_save + 1*16], xmm7
+        vmovdqu         [rsp + _xmm_save + 2*16], xmm8
+        vmovdqu         [rsp + _xmm_save + 3*16], xmm9
+        vmovdqu         [rsp + _xmm_save + 4*16], xmm10
+        vmovdqu         [rsp + _xmm_save + 5*16], xmm11
+        vmovdqu         [rsp + _xmm_save + 6*16], xmm12
+        vmovdqu         [rsp + _xmm_save + 7*16], xmm13
+        vmovdqu         [rsp + _xmm_save + 8*16], xmm14
+        vmovdqu         [rsp + _xmm_save + 9*16], xmm15
+%endif
+
         vmovdqa64       xmm15, [rel init_crc_value]
 
         mov             tmp1, [job + _src]
@@ -1514,7 +1530,13 @@ align_label
         mov             arg2, [job + _msg_len_to_hash_in_bytes]
         xor             arg3, arg3
         mov             arg1, tmp1
+%ifndef LINUX
+        sub             rsp, 32
+%endif
         call            ethernet_fcs_avx512_local
+%ifndef LINUX
+        add             rsp, 32
+%endif
         mov             job, [rsp + _job_save]
 
 align_label
@@ -1529,13 +1551,25 @@ align_label
         mov             r13, [rsp + _gpr_save + 1*8]
         mov             rbx, [rsp + _gpr_save + 2*8]
         mov             rbp, [rsp + _gpr_save + 3*8]
-        mov             rsp, [rsp + _rsp_save]  ; original SP
-
 %ifdef SAFE_DATA
         clear_all_zmms_asm
 %else
         vzeroupper
 %endif ;; SAFE_DATA
+
+%ifndef LINUX
+        vmovdqu         xmm6, [rsp + _xmm_save + 0*16]
+        vmovdqu         xmm7, [rsp + _xmm_save + 1*16]
+        vmovdqu         xmm8, [rsp + _xmm_save + 2*16]
+        vmovdqu         xmm9, [rsp + _xmm_save + 3*16]
+        vmovdqu         xmm10, [rsp + _xmm_save + 4*16]
+        vmovdqu         xmm11, [rsp + _xmm_save + 5*16]
+        vmovdqu         xmm12, [rsp + _xmm_save + 6*16]
+        vmovdqu         xmm13, [rsp + _xmm_save + 7*16]
+        vmovdqu         xmm14, [rsp + _xmm_save + 8*16]
+        vmovdqu         xmm15, [rsp + _xmm_save + 9*16]
+%endif
+        mov             rsp, [rsp + _rsp_save]  ; original SP
 %endmacro
 
 ;; ===================================================================

@@ -286,11 +286,13 @@ probe_algo_job(IMB_MGR *mb_mgr, const IMB_ARCH arch, const struct params_s *para
 
                 memory_copy(pd->src_dst_buf[n_jobs], pd->test_buf[n_jobs], ctx->buf_size);
 
-                /* PON compares only BIP, but the job must request BIP and CRC. */
+                /* Some jobs compare a shorter tag than the API requires. */
                 if (fill_job(&pd->job_template[n_jobs], params, pd->src_dst_buf[n_jobs],
                              pd->in_digest[n_jobs], aad, ctx->buf_size,
-                             params->hash_alg == IMB_AUTH_PON_CRC_BIP ? tag_size
-                                                                      : ctx->tag_size_to_check,
+                             (params->hash_alg == IMB_AUTH_PON_CRC_BIP ||
+                              params->hash_alg == IMB_AUTH_DOCSIS_CRC32)
+                                     ? tag_size
+                                     : ctx->tag_size_to_check,
                              direction, &keys, cipher_iv, auth_iv, n_jobs) < 0)
                         return 0;
         }
@@ -386,6 +388,26 @@ probe_algo(IMB_MGR *mb_mgr, const IMB_ARCH arch, const struct params_s *params,
                                            IMB_DIR_DECRYPT, sizes[s]) < 0)
                                 return -1;
                 }
+                return 0;
+        }
+
+        if (params->cipher_mode == IMB_CIPHER_DOCSIS_SEC_BPI &&
+            params->hash_alg == IMB_AUTH_DOCSIS_CRC32) {
+                static const uint32_t sizes[] = { 8, 64, 256 };
+                static const IMB_CIPHER_DIRECTION directions[] = { IMB_DIR_ENCRYPT,
+                                                                   IMB_DIR_DECRYPT };
+
+                for (unsigned d = 0; d < DIM(directions); d++)
+                        for (unsigned s = 0; s < DIM(sizes); s++) {
+                                char name[48];
+
+                                snprintf(name, sizeof(name), "%s-%s-%u", algo_name,
+                                         directions[d] == IMB_DIR_ENCRYPT ? "ENC" : "DEC",
+                                         sizes[s]);
+                                if (probe_algo_job(mb_mgr, arch, params, name, pd, check_vzu,
+                                                   directions[d], sizes[s]) < 0)
+                                        return -1;
+                        }
                 return 0;
         }
 
@@ -552,6 +574,16 @@ run_arch(const IMB_ARCH arch)
                         num_drain_errors++;
                         init_arch_mgr(mb_mgr, arch);
                 }
+        }
+
+        /* The shared AEAD map lists DOCSIS-CRC only for the 128-bit key. */
+        memset(&params, 0, sizeof(params));
+        params.cipher_mode = IMB_CIPHER_DOCSIS_SEC_BPI;
+        params.hash_alg = IMB_AUTH_DOCSIS_CRC32;
+        params.key_size = IMB_KEY_256_BYTES;
+        if (probe_algo(mb_mgr, arch, &params, "DOCSIS-SEC-256-CRC32", pd, check_vzu) < 0) {
+                num_drain_errors++;
+                init_arch_mgr(mb_mgr, arch);
         }
 
         /* tag verification algorithms, decrypt only */
