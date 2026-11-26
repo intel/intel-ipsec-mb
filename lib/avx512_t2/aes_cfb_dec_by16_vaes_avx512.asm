@@ -204,9 +204,6 @@
 %define %%LENGTH        %5 ;; [in/out] GP register with length in bytes
 %define %%NROUNDS       %6 ;; [in] Number of AES rounds; numerical value
 
-%ifndef LINUX
-        mov     %%LENGTH, [rsp + 8*5]
-%endif
         cmp     %%LENGTH, 0
         je      %%cfb_dec_done
 
@@ -369,7 +366,7 @@ align_label
 align_label
 %%cfb_dec_done:
 %ifdef SAFE_DATA
-        clear_all_zmms_asm
+        clear_scratch_zmms_asm
 %else
         vzeroupper
 %endif ;; SAFE_DATA
@@ -392,7 +389,22 @@ mksection .text
 align_function
 MKGLOBAL(aes_cfb_dec_128_vaes_avx512,function,internal)
 aes_cfb_dec_128_vaes_avx512:
+%ifndef LINUX
+        mov     arg5, [rsp + 8*5]
+        ;; zTMP1-zTMP3 map onto XMM6-XMM8 which are non-volatile on Windows
+        sub     rsp, 3*16 + 8
+        vmovdqu [rsp + 0*16], xmm6
+        vmovdqu [rsp + 1*16], xmm7
+        vmovdqu [rsp + 2*16], xmm8
+%endif
         AES_CFB_DEC arg2, arg1, arg4, arg3, arg5, 9
+%ifndef LINUX
+        ;; restore non-volatile XMM registers (after the clearing above)
+        vmovdqu xmm6, [rsp + 0*16]
+        vmovdqu xmm7, [rsp + 1*16]
+        vmovdqu xmm8, [rsp + 2*16]
+        add     rsp, 3*16 + 8
+%endif
         ret
 
 ;; =============================================================================
@@ -400,7 +412,22 @@ aes_cfb_dec_128_vaes_avx512:
 align_function
 MKGLOBAL(aes_cfb_dec_192_vaes_avx512,function,internal)
 aes_cfb_dec_192_vaes_avx512:
+%ifndef LINUX
+        mov     arg5, [rsp + 8*5]
+        ;; zTMP1-zTMP3 map onto XMM6-XMM8 which are non-volatile on Windows
+        sub     rsp, 3*16 + 8
+        vmovdqu [rsp + 0*16], xmm6
+        vmovdqu [rsp + 1*16], xmm7
+        vmovdqu [rsp + 2*16], xmm8
+%endif
         AES_CFB_DEC arg2, arg1, arg4, arg3, arg5, 11
+%ifndef LINUX
+        ;; restore non-volatile XMM registers (after the clearing above)
+        vmovdqu xmm6, [rsp + 0*16]
+        vmovdqu xmm7, [rsp + 1*16]
+        vmovdqu xmm8, [rsp + 2*16]
+        add     rsp, 3*16 + 8
+%endif
         ret
 
 ;; =============================================================================
@@ -408,8 +435,22 @@ aes_cfb_dec_192_vaes_avx512:
 align_function
 MKGLOBAL(aes_cfb_dec_256_vaes_avx512,function,internal)
 aes_cfb_dec_256_vaes_avx512:
+%ifndef LINUX
+        mov     arg5, [rsp + 8*5]
+        ;; zTMP1-zTMP3 map onto XMM6-XMM8 which are non-volatile on Windows
+        sub     rsp, 3*16 + 8
+        vmovdqu [rsp + 0*16], xmm6
+        vmovdqu [rsp + 1*16], xmm7
+        vmovdqu [rsp + 2*16], xmm8
+%endif
         AES_CFB_DEC arg2, arg1, arg4, arg3, arg5, 13
-
+%ifndef LINUX
+        ;; restore non-volatile XMM registers (after the clearing above)
+        vmovdqu xmm6, [rsp + 0*16]
+        vmovdqu xmm7, [rsp + 1*16]
+        vmovdqu xmm8, [rsp + 2*16]
+        add     rsp, 3*16 + 8
+%endif
         ret
 
 mksection stack-noexec
