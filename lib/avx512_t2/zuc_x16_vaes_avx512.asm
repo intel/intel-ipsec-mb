@@ -672,23 +672,22 @@ mksection .text
 ;
 ; Updates R1-R2, using X0-X3 and generates W (if needed)
 ;
-%macro NONLIN_FUN16  13-14
+%macro NONLIN_FUN16  12-13
 %define %%STATE     %1  ; [in] ZUC state
-%define %%LANE_MASK %2  ; [in] Mask register with lanes to update
-%define %%X0        %3  ; [in] ZMM register containing X0 of all lanes
-%define %%X1        %4  ; [in] ZMM register containing X1 of all lanes
-%define %%X2        %5  ; [in] ZMM register containing X2 of all lanes
-%define %%R1        %6  ; [in/out] ZMM register to contain R1 for all lanes
-%define %%R2        %7  ; [in/out] ZMM register to contain R2 for all lanes
-%define %%ZTMP1     %8  ; [clobbered] Temporary ZMM register
-%define %%ZTMP2     %9  ; [clobbered] Temporary ZMM register
-%define %%ZTMP3     %10 ; [clobbered] Temporary ZMM register
-%define %%ZTMP4     %11 ; [clobbered] Temporary ZMM register
-%define %%ZTMP5     %12 ; [clobbered] Temporary ZMM register
-%define %%ZTMP6     %13 ; [clobbered] Temporary ZMM register
-%define %%W         %14 ; [out] ZMM register to contain W for all lanes
+%define %%X0        %2  ; [in] ZMM register containing X0 of all lanes
+%define %%X1        %3  ; [in] ZMM register containing X1 of all lanes
+%define %%X2        %4  ; [in] ZMM register containing X2 of all lanes
+%define %%R1        %5  ; [in/out] ZMM register to contain R1 for all lanes
+%define %%R2        %6  ; [in/out] ZMM register to contain R2 for all lanes
+%define %%ZTMP1     %7  ; [clobbered] Temporary ZMM register
+%define %%ZTMP2     %8  ; [clobbered] Temporary ZMM register
+%define %%ZTMP3     %9  ; [clobbered] Temporary ZMM register
+%define %%ZTMP4     %10 ; [clobbered] Temporary ZMM register
+%define %%ZTMP5     %11 ; [clobbered] Temporary ZMM register
+%define %%ZTMP6     %12 ; [clobbered] Temporary ZMM register
+%define %%W         %13 ; [out] ZMM register to contain W for all lanes
 
-%if (%0 == 14)
+%if (%0 == 13)
         vpxorq  %%W, %%X0, %%R1
         vpaddd  %%W, %%R2    ; W = (BRC_X0 ^ F_R1) + F_R2
 %endif
@@ -1124,18 +1123,17 @@ mksection .text
 ;
 ; Clobbers zmm1-zmm7, zmm9, zmm16 and k7.
 ;
-%macro ZUC_ROUND16_REG 11
+%macro ZUC_ROUND16_REG 10
 %define %%R          %1  ; [constant] Round number 1..16 (selects the keystream slot)
 %define %%MODE       %2  ; [constant] "init": add W >> 1 to the LFSR feedback / "work": no W
 %define %%STATE      %3  ; [in] ZUC state pointer (passed to NONLIN_FUN16)
-%define %%LANE_MASK  %4  ; [in] k-register with lanes to update (passed to NONLIN_FUN16)
-%define %%MASK_31    %5  ; [in] ZMM register containing 0x7FFFFFFF's in all dwords
-%define %%X0         %6  ; [clobbered] ZMM register for X0
-%define %%X1         %7  ; [clobbered] ZMM register for X1
-%define %%X2         %8  ; [clobbered] ZMM register for X2
-%define %%R1         %9  ; [in/out] ZMM register with R1 of all lanes
-%define %%R2         %10 ; [in/out] ZMM register with R2 of all lanes
-%define %%INIT_KMASK %11 ; [in] k-register with init lanes ("init" mode only, else no_reg)
+%define %%MASK_31    %4  ; [in] ZMM register containing 0x7FFFFFFF's in all dwords
+%define %%X0         %5  ; [clobbered] ZMM register for X0
+%define %%X1         %6  ; [clobbered] ZMM register for X1
+%define %%X2         %7  ; [clobbered] ZMM register for X2
+%define %%R1         %8  ; [in/out] ZMM register with R1 of all lanes
+%define %%R2         %9  ; [in/out] ZMM register with R2 of all lanes
+%define %%INIT_KMASK %10 ; [in] k-register with init lanes ("init" mode only, else no_reg)
 
         ;; Bit reorganization (X3 to zmm16), "H" = bits 30:15, "L" = bits 15:0
         ;; X0 = s15H || s14L
@@ -1154,7 +1152,7 @@ mksection .text
         vpshldd zmm16, LFSR_2, zmm16, 16
 
         ;; W = (X0 ^ R1) + R2 (zmm7), R1/R2 updated from X1/X2
-        NONLIN_FUN16 %%STATE, %%LANE_MASK, %%X0, %%X1, %%X2, %%R1, %%R2, \
+        NONLIN_FUN16 %%STATE, %%X0, %%X1, %%X2, %%R1, %%R2, \
                         zmm1, zmm2, zmm3, zmm4, zmm5, zmm6, zmm7
 
         ;; Keystream word Z = X3 ^ W, bytes swapped to XOR with data later
@@ -1360,7 +1358,7 @@ align_loop
 %%start_loop_init:
         BITS_REORG16 %%STATE, %%TMP, %%TMP2, %%INIT_LANE_KMASK, %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, \
                         %%ZTMP7, %%ZTMP8, %%ZTMP9, %%BLEND_KMASK, %%X0, %%X1, %%X2
-        NONLIN_FUN16 %%STATE, %%INIT_LANE_KMASK, %%X0, %%X1, %%X2, %%R1, %%R2, \
+        NONLIN_FUN16 %%STATE, %%X0, %%X1, %%X2, %%R1, %%R2, \
                         %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, %%W
         vpsrld  %%W, 1         ; Shift out LSB of W
 
@@ -1380,7 +1378,7 @@ align_label
         ; And once more, initial round from keygen phase = 33 times
         BITS_REORG16 %%STATE, 0, no_reg, %%INIT_LANE_KMASK, %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, %%ZTMP7, \
                         %%ZTMP8, %%ZTMP9, %%BLEND_KMASK, %%X0, %%X1, %%X2
-        NONLIN_FUN16 %%STATE, %%INIT_LANE_KMASK, %%X0, %%X1, %%X2, %%R1, %%R2, \
+        NONLIN_FUN16 %%STATE, %%X0, %%X1, %%X2, %%R1, %%R2, \
                         %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6
 
         LFSR_UPDT16  %%STATE, 0, no_reg, %%INIT_LANE_KMASK, %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, \
@@ -1529,7 +1527,7 @@ ZUCNEA6_INIT:
 %if (%%NUM_ROUNDS <= %%SKIP_ROUNDS)
         BITS_REORG16 pState, 1, no_reg, %%FULL_LANE_KMASK, %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, \
                         %%ZTMP7, %%ZTMP8, %%ZTMP9, %%BLEND_KMASK, %%X0, %%X1, %%X2, %%KSTR1
-        NONLIN_FUN16 pState, %%FULL_LANE_KMASK, %%X0, %%X1, %%X2, %%R1, %%R2, \
+        NONLIN_FUN16 pState, %%X0, %%X1, %%X2, %%R1, %%R2, \
                         %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, %%W
         ; OFS_X3 XOR W
         vpxorq  %%KSTR1, %%W
@@ -1547,7 +1545,7 @@ align_loop
         inc     r15
         BITS_REORG16 pState, r15, r14, %%ALL_KMASK, %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, \
                         %%ZTMP7, %%ZTMP8, %%ZTMP9, %%BLEND_KMASK, %%X0, %%X1, %%X2, %%KSTR1
-        NONLIN_FUN16 pState, %%ALL_KMASK, %%X0, %%X1, %%X2, %%R1, %%R2, \
+        NONLIN_FUN16 pState, %%X0, %%X1, %%X2, %%R1, %%R2, \
                         %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, %%W
         ; OFS_X3 XOR W (zmm7)
         vpxorq      %%KSTR1, %%W
@@ -1575,7 +1573,7 @@ align_loop
         inc     r15
         BITS_REORG16 pState, r15, r14, %%FULL_LANE_KMASK, %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, \
                         %%ZTMP7, %%ZTMP8, %%ZTMP9, %%BLEND_KMASK, %%X0, %%X1, %%X2, %%KSTR1
-        NONLIN_FUN16 pState, %%FULL_LANE_KMASK, %%X0, %%X1, %%X2, %%R1, %%R2, \
+        NONLIN_FUN16 pState, %%X0, %%X1, %%X2, %%R1, %%R2, \
                         %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, %%W
         ; OFS_X3 XOR W
         vpxorq       %%KSTR1, %%W
@@ -1851,7 +1849,7 @@ align_loop
 
         BITS_REORG16 %%STATE, %%N, no_reg, %%ALL_KMASK, %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, \
                         %%ZTMP7, %%ZTMP8, %%ZTMP9, %%BLEND_KMASK, %%X0, %%X1, %%X2, APPEND(%%KS_, %%idx)
-        NONLIN_FUN16 %%STATE, %%ALL_KMASK, %%X0, %%X1, %%X2, %%R1, %%R2, \
+        NONLIN_FUN16 %%STATE, %%X0, %%X1, %%X2, %%R1, %%R2, \
                         %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, %%ZTMP7
         ; OFS_X3 XOR W (%%ZTMP7)
         vpxorq  APPEND(%%KS_, %%idx), %%ZTMP7
@@ -2163,23 +2161,22 @@ ZUC_KEYGEN_SKIP8_16:
 ;;
 ;; Clobbers rdi when INIT_KMASK is passed
 ;;
-%macro CIPHER64B 15-16
+%macro CIPHER64B 14-15
 %define %%NROUNDS      %1
 %define %%BYTE_MASK    %2
-%define %%LANE_MASK    %3
-%define %%OFFSET       %4
-%define %%LAST_ROUND   %5
-%define %%MASK_31      %6
-%define %%X0           %7
-%define %%X1           %8
-%define %%X2           %9
-%define %%W            %10
-%define %%R1           %11
-%define %%R2           %12
-%define %%STATE        %13
-%define %%TMP          %14
-%define %%TMP2         %15
-%define %%INIT_KMASK   %16
+%define %%OFFSET       %3
+%define %%LAST_ROUND   %4
+%define %%MASK_31      %5
+%define %%X0           %6
+%define %%X1           %7
+%define %%X2           %8
+%define %%W            %9
+%define %%R1           %10
+%define %%R2           %11
+%define %%STATE        %12
+%define %%TMP          %13
+%define %%TMP2         %14
+%define %%INIT_KMASK   %15
 
         ; Read R1/R2
         vmovdqa32   %%R1, [%%STATE + OFS_R1]
@@ -2196,20 +2193,20 @@ ZUC_KEYGEN_SKIP8_16:
         ; s16 to LFSR_0's register; the rotation then names it LFSR_15.
 %assign %%RND 1
 %rep %%NROUNDS
-%if %0 == 16
-        ZUC_ROUND16_REG %%RND, init, %%STATE, %%LANE_MASK, %%MASK_31, \
+%if %0 == 15
+        ZUC_ROUND16_REG %%RND, init, %%STATE, %%MASK_31, \
                         %%X0, %%X1, %%X2, %%R1, %%R2, %%INIT_KMASK
 %else
-        ZUC_ROUND16_REG %%RND, work, %%STATE, %%LANE_MASK, %%MASK_31, \
+        ZUC_ROUND16_REG %%RND, work, %%STATE, %%MASK_31, \
                         %%X0, %%X1, %%X2, %%R1, %%R2, no_reg
 %endif
         LFSR_NAMES_ROTATE
 %assign %%RND (%%RND + 1)
 %endrep
         ; 16 rotations restored the initial names, so the rows go back to the
-        ; rows they were loaded from. All callers pass a full lane mask, so the
-        ; state is stored unmasked: the next CIPHER64B reloads it with full
-        ; loads, and those can only be forwarded from unmasked stores.
+        ; rows they were loaded from. All 16 lanes are updated, so the state is
+        ; stored unmasked: the next CIPHER64B reloads it with full loads, and
+        ; those can only be forwarded from unmasked stores.
 %assign %%I 0
 %rep 16
         vmovdqa64 [%%STATE + ((%%I + 1) % 16)*64], LFSR_ %+ %%I
@@ -2282,7 +2279,7 @@ align_label
 %endrep
 
         ;; Write output for all 16 buffers (zmm16-31) using registers r12-15
-%if %0 == 16
+%if %0 == 15
         kmovw   edi, %%INIT_KMASK
 %endif
 
@@ -2290,7 +2287,7 @@ align_label
 %assign j 16
 %assign k 12
 %rep 16
-%if %0 == 16
+%if %0 == 15
         bt      edi, (j - 16)
         jc      %%skip_output_ %+ j     ;; init lanes: skip movzx + kmovq + write (LAST_ROUND and full blocks)
 %endif
@@ -2312,7 +2309,7 @@ align_label
 %else
         vmovdqu8 [APPEND(r, k) + %%OFFSET]{%%BYTE_MASK}, APPEND(zmm, j)
 %endif
-%if %0 == 16
+%if %0 == 15
 %%skip_output_ %+ j:
 %endif
 %assign k 12 + ((j + 1) % 3)
@@ -2373,7 +2370,7 @@ loop:
 
         vmovdqa64 zmm0, [rel mask31]
 
-        CIPHER64B 16, k2, k3, buf_idx, 0, zmm0, zmm10, zmm11, zmm12, zmm13, zmm14, zmm15, rax, r14, r15
+        CIPHER64B 16, k2, buf_idx, 0, zmm0, zmm10, zmm11, zmm12, zmm13, zmm14, zmm15, rax, r14, r15
 
         sub     min_length, 64
         add     buf_idx, 64
@@ -2451,7 +2448,7 @@ tail_block:
         ; k1 (0xAAAAAAAA) and rax (state pointer) keep their values from entry
         xor     buf_idx, buf_idx
         vmovdqa64 zmm0, [rel mask31]
-        CIPHER64B 16, k2, k3, buf_idx, 2, zmm0, zmm10, zmm11, zmm12, zmm13, zmm14, zmm15, rax, r14, r15
+        CIPHER64B 16, k2, buf_idx, 2, zmm0, zmm10, zmm11, zmm12, zmm13, zmm14, zmm15, rax, r14, r15
 
         ; Advance each pointer by its own consumed byte count, not a shared offset.
         vmovdqa ymm0, [rsp + LANE_OFFSET]
@@ -2580,7 +2577,7 @@ ci_loop:
 
         vmovdqa64 zmm0, [rel mask31]
 
-        CIPHER64B 16, k2, k3, buf_idx, 0, zmm0, zmm10, zmm11, zmm12, zmm13, zmm14, zmm15, rax, r14, r15, k4
+        CIPHER64B 16, k2, buf_idx, 0, zmm0, zmm10, zmm11, zmm12, zmm13, zmm14, zmm15, rax, r14, r15, k4
 
         sub     min_length, 64
         add     buf_idx, 64
@@ -2595,7 +2592,7 @@ ci_exit_loop:
 
         vmovdqa64 zmm0, [rel mask31]
 
-        CIPHER64B 16, k2, k3, buf_idx, 1, zmm0, zmm10, zmm11, zmm12, zmm13, zmm14, zmm15, rax, r14, r15, k4
+        CIPHER64B 16, k2, buf_idx, 1, zmm0, zmm10, zmm11, zmm12, zmm13, zmm14, zmm15, rax, r14, r15, k4
         add     buf_idx, 64
 
 align_label
@@ -2635,8 +2632,8 @@ ci_no_final_rounds:
         BITS_REORG16 rax, 1, no_reg, k3, zmm1, zmm2, zmm3, zmm4, zmm5, zmm6, \
                         zmm7, zmm8, zmm9, k1, zmm10, zmm11, zmm12
 
-        ;; NONLIN_FUN16: update R1/R2; 13-param form (no W output needed)
-        NONLIN_FUN16 rax, k5, zmm10, zmm11, zmm12, zmm13, zmm14, \
+        ;; NONLIN_FUN16: update R1/R2; 12-param form (no W output needed)
+        NONLIN_FUN16 rax, zmm10, zmm11, zmm12, zmm13, zmm14, \
                         zmm1, zmm2, zmm3, zmm4, zmm5, zmm6
 
         ;; LFSR_UPDT16: update LFSR for discard lanes only (ROUND_NUM=1, work mode)
