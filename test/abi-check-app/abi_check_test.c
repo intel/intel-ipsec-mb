@@ -370,26 +370,63 @@ static int
 probe_algo(IMB_MGR *mb_mgr, const IMB_ARCH arch, const struct params_s *params,
            const char *algo_name, struct probe_data *pd, const int check_vzu)
 {
-        if (params->cipher_mode != IMB_CIPHER_PON_AES_CNTR)
-                return probe_algo_job(mb_mgr, arch, params, algo_name, pd, check_vzu,
-                                      IMB_DIR_ENCRYPT, 64);
+        if (params->cipher_mode == IMB_CIPHER_CFB) {
+                /* Cover the zero-length return and the full 16-block path. */
+                static const uint32_t sizes[] = { 0, 256 };
 
-        /* Cover no CRC, partial blocks and the SSE/AVX multi-block paths.
-         * Leave room for the eight-byte XGEM header in JOB_BUF_SIZE.
-         */
-        static const uint32_t sizes[] = { 4, 8, 16, 20, 32, 64, 80, 128, 240 };
-        static const IMB_CIPHER_DIRECTION directions[] = { IMB_DIR_ENCRYPT, IMB_DIR_DECRYPT };
+                if (probe_algo_job(mb_mgr, arch, params, algo_name, pd, check_vzu, IMB_DIR_ENCRYPT,
+                                   64) < 0)
+                        return -1;
 
-        for (unsigned d = 0; d < DIM(directions); d++)
                 for (unsigned s = 0; s < DIM(sizes); s++) {
-                        char name[40];
+                        char name[48];
 
-                        snprintf(name, sizeof(name), "%s-%s-%u", algo_name,
-                                 directions[d] == IMB_DIR_ENCRYPT ? "ENC" : "DEC", sizes[s]);
-                        if (probe_algo_job(mb_mgr, arch, params, name, pd, check_vzu, directions[d],
-                                           sizes[s]) < 0)
+                        snprintf(name, sizeof(name), "%s-DEC-%u", algo_name, sizes[s]);
+                        if (probe_algo_job(mb_mgr, arch, params, name, pd, check_vzu,
+                                           IMB_DIR_DECRYPT, sizes[s]) < 0)
                                 return -1;
                 }
+                return 0;
+        }
+
+        if (params->cipher_mode == IMB_CIPHER_PON_AES_CNTR) {
+                /* Cover no CRC, partial blocks and the SSE/AVX multi-block paths.
+                 * Leave room for the eight-byte XGEM header in JOB_BUF_SIZE.
+                 */
+                static const uint32_t sizes[] = { 4, 8, 16, 20, 32, 64, 80, 128, 240 };
+                static const IMB_CIPHER_DIRECTION pon_directions[] = { IMB_DIR_ENCRYPT,
+                                                                       IMB_DIR_DECRYPT };
+
+                for (unsigned d = 0; d < DIM(pon_directions); d++)
+                        for (unsigned s = 0; s < DIM(sizes); s++) {
+                                char name[40];
+
+                                snprintf(name, sizeof(name), "%s-%s-%u", algo_name,
+                                         pon_directions[d] == IMB_DIR_ENCRYPT ? "ENC" : "DEC",
+                                         sizes[s]);
+                                if (probe_algo_job(mb_mgr, arch, params, name, pd, check_vzu,
+                                                   pon_directions[d], sizes[s]) < 0)
+                                        return -1;
+                        }
+
+                return 0;
+        }
+
+        static const IMB_CIPHER_DIRECTION directions[] = { IMB_DIR_ENCRYPT, IMB_DIR_DECRYPT };
+        const unsigned num_directions =
+                (params->cipher_mode == IMB_CIPHER_NULL && params->hash_alg != IMB_AUTH_NULL)
+                        ? 1
+                        : DIM(directions);
+
+        for (unsigned d = 0; d < num_directions; d++) {
+                char name[48];
+
+                snprintf(name, sizeof(name), "%s-%s", algo_name,
+                         directions[d] == IMB_DIR_ENCRYPT ? "ENC" : "DEC");
+                if (probe_algo_job(mb_mgr, arch, params, name, pd, check_vzu, directions[d], 64) <
+                    0)
+                        return -1;
+        }
 
         return 0;
 }
