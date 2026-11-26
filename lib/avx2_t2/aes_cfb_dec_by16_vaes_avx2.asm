@@ -14,6 +14,9 @@
 
 struc STACK
 _PREV_BLOCK_YMM_SAVE:      resy    1       ; Space to store 1 temporary YMM register
+%ifndef LINUX
+_XMM_SAVE:                 resb    10*16   ; XMM6-XMM15, Windows only
+%endif
 endstruc
 
 %ifdef LINUX
@@ -152,6 +155,19 @@ endstruc
         sub             rsp, STACK_size
         and             rsp, -32
 
+%ifndef LINUX
+        vmovdqa         [rsp + _XMM_SAVE + 0*16], xmm6
+        vmovdqa         [rsp + _XMM_SAVE + 1*16], xmm7
+        vmovdqa         [rsp + _XMM_SAVE + 2*16], xmm8
+        vmovdqa         [rsp + _XMM_SAVE + 3*16], xmm9
+        vmovdqa         [rsp + _XMM_SAVE + 4*16], xmm10
+        vmovdqa         [rsp + _XMM_SAVE + 5*16], xmm11
+        vmovdqa         [rsp + _XMM_SAVE + 6*16], xmm12
+        vmovdqa         [rsp + _XMM_SAVE + 7*16], xmm13
+        vmovdqa         [rsp + _XMM_SAVE + 8*16], xmm14
+        vmovdqa         [rsp + _XMM_SAVE + 9*16], xmm15
+%endif
+
         cmp             %%LENGTH, 0
         je              %%cfb_dec_done
 
@@ -255,6 +271,19 @@ align_label
 %else
         vzeroupper
 %endif ;; SAFE_DATA
+
+%ifndef LINUX
+        vmovdqa         xmm6, [rsp + _XMM_SAVE + 0*16]
+        vmovdqa         xmm7, [rsp + _XMM_SAVE + 1*16]
+        vmovdqa         xmm8, [rsp + _XMM_SAVE + 2*16]
+        vmovdqa         xmm9, [rsp + _XMM_SAVE + 3*16]
+        vmovdqa         xmm10, [rsp + _XMM_SAVE + 4*16]
+        vmovdqa         xmm11, [rsp + _XMM_SAVE + 5*16]
+        vmovdqa         xmm12, [rsp + _XMM_SAVE + 6*16]
+        vmovdqa         xmm13, [rsp + _XMM_SAVE + 7*16]
+        vmovdqa         xmm14, [rsp + _XMM_SAVE + 8*16]
+        vmovdqa         xmm15, [rsp + _XMM_SAVE + 9*16]
+%endif
 
         mov             rsp, RSP_SAVE
 
