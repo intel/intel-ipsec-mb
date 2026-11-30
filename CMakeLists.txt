@@ -49,6 +49,11 @@ endif()
 # add testing support
 include(CTest)
 
+# CMake 4.5+ generates a test_prep/<test-name> target per test by default.
+# Test names use '::', which is not a valid Makefile target name, so skip
+# these targets to avoid a warning per test. Ignored by older CMake versions.
+set(CMAKE_SKIP_TEST_PREP_TARGETS ON)
+
 # set binary output directory if specified
 imb_set_binary_dir()
 
