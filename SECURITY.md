@@ -132,7 +132,7 @@ underlying hardware may be faulty. See the *Self-Test* section in README.md for 
 
 ### Authentication Tag Verification
 
-The library does not verify authentication tags on decryption.
+By default, the library does not verify authentication tags on decryption.
 For all AEAD and MAC algorithms (AES-GCM, AES-CCM, ChaCha20-Poly1305, SM4-GCM,
 AES-GMAC, AES-CMAC, HMAC-*, etc.) and for the JOB, burst and direct APIs alike,
 the decrypt/verify direction only **computes** the tag and writes it to the
@@ -143,6 +143,17 @@ required by [NIST Special Publication 800-38D](https://csrc.nist.gov/publication
 The comparison must be done in constant time (i.e. without a data dependent
 early exit such as in `memcmp()`), otherwise timing differences may allow an
 attacker to forge a valid tag byte by byte.
+
+The exceptions are the following modes of the JOB API and `IMB_SUBMIT_BURST()`,
+where the library compares the computed tag in constant time against the
+expected tag supplied in `auth_tag_input`:
+- AES-GCM decryption with `IMB_CIPHER_GCM_VERIFY`
+- AES-GMAC with `IMB_AUTH_AES_GMAC_128_VERIFY`, `IMB_AUTH_AES_GMAC_192_VERIFY`
+  and `IMB_AUTH_AES_GMAC_256_VERIFY`
+- AES-CMAC with `IMB_AUTH_AES_CMAC_VERIFY` and `IMB_AUTH_AES_CMAC_256_VERIFY`
+
+On mismatch, the job status is `IMB_STATUS_ERROR` and any output already
+produced by the cipher is cleared. See `lib/intel-ipsec-mb.h` for details.
 
 ### Galois Counter Mode (GCM) TAG Size
 

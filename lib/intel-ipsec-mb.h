@@ -513,6 +513,8 @@ typedef enum {
         IMB_AUTH_AES_GMAC_128_VERIFY,    /**< AES128-GMAC, verify tag */
         IMB_AUTH_AES_GMAC_192_VERIFY,    /**< AES192-GMAC, verify tag */
         IMB_AUTH_AES_GMAC_256_VERIFY,    /**< AES256-GMAC, verify tag */
+        IMB_AUTH_AES_CMAC_VERIFY,        /**< AES128-CMAC, verify tag */
+        IMB_AUTH_AES_CMAC_256_VERIFY,    /**< AES256-CMAC, verify tag */
         IMB_AUTH_NUM                     /**< Number of hash algorithms */
 } IMB_HASH_ALG;
 
@@ -594,7 +596,8 @@ struct IMB_SGL_IOV {
  * Tag verification is supported in the job API and IMB_SUBMIT_BURST(),
  * not in the cipher, hash or AEAD burst APIs. AES-GCM decrypt verifies
  * with cipher_mode IMB_CIPHER_GCM_VERIFY and hash_alg IMB_AUTH_AES_GMAC.
- * Stand-alone AES-GMAC verifies with hash_alg IMB_AUTH_AES_GMAC_*_VERIFY.
+ * Stand-alone AES-GMAC verifies with hash_alg IMB_AUTH_AES_GMAC_*_VERIFY
+ * and AES-CMAC with IMB_AUTH_AES_CMAC_VERIFY or IMB_AUTH_AES_CMAC_256_VERIFY.
  * auth_tag_input holds the expected tag of auth_tag_input_len_in_bytes
  * length. On match, status is IMB_STATUS_COMPLETED. On mismatch, status
  * is IMB_STATUS_ERROR and any output already produced by the cipher is

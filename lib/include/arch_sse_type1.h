@@ -253,6 +253,18 @@ IMB_JOB *
 flush_job_aes256_cmac_auth_x8_sse(MB_MGR_CMAC_OOO *state);
 
 IMB_JOB *
+submit_job_aes128_cmac_verify_x8_sse(MB_MGR_CMAC_OOO *state, IMB_JOB *job);
+
+IMB_JOB *
+flush_job_aes128_cmac_verify_x8_sse(MB_MGR_CMAC_OOO *state);
+
+IMB_JOB *
+submit_job_aes256_cmac_verify_x8_sse(MB_MGR_CMAC_OOO *state, IMB_JOB *job);
+
+IMB_JOB *
+flush_job_aes256_cmac_verify_x8_sse(MB_MGR_CMAC_OOO *state);
+
+IMB_JOB *
 submit_job_aes128_ccm_auth_x8_sse(MB_MGR_CCM_OOO *state, IMB_JOB *job);
 
 IMB_JOB *

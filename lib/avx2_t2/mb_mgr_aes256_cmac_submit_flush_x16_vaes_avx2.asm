@@ -16,6 +16,8 @@
 %define NUM_KEYS 15
 %define SUBMIT_JOB_AES_ENC submit_job_aes256_cmac_auth_vaes_avx2
 %define FLUSH_JOB_AES_ENC flush_job_aes256_cmac_auth_vaes_avx2
+%define SUBMIT_JOB_AES_CMAC_VERIFY submit_job_aes256_cmac_verify_vaes_avx2
+%define FLUSH_JOB_AES_CMAC_VERIFY flush_job_aes256_cmac_verify_vaes_avx2
 %endif
 
 %include "avx2_t2/mb_mgr_aes128_cmac_submit_flush_x16_vaes_avx2.asm"

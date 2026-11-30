@@ -229,6 +229,8 @@ fill_in_job(struct IMB_JOB *job, const IMB_CIPHER_MODE cipher_mode,
                 16, /* IMB_AUTH_AES_GMAC_128_VERIFY */
                 16, /* IMB_AUTH_AES_GMAC_192_VERIFY */
                 16, /* IMB_AUTH_AES_GMAC_256_VERIFY */
+                16, /* IMB_AUTH_AES_CMAC_VERIFY */
+                16, /* IMB_AUTH_AES_CMAC_256_VERIFY */
         };
         static DECLARE_ALIGNED(uint8_t dust_bin[2048], 64);
         static DECLARE_ALIGNED(uint8_t key_bin[2048], 64);
@@ -461,6 +463,8 @@ fill_in_job(struct IMB_JOB *job, const IMB_CIPHER_MODE cipher_mode,
                 break;
         case IMB_AUTH_AES_CMAC:
         case IMB_AUTH_AES_CMAC_256:
+        case IMB_AUTH_AES_CMAC_VERIFY:
+        case IMB_AUTH_AES_CMAC_256_VERIFY:
                 job->u.CMAC._key_expanded = dust_bin;
                 job->u.CMAC._skey1 = dust_bin;
                 job->u.CMAC._skey2 = dust_bin;

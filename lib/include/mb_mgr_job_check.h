@@ -256,6 +256,8 @@ is_job_invalid_light(IMB_MGR *state, const IMB_CIPHER_MODE cipher_mode, const IM
         case IMB_AUTH_AES_GMAC_128_VERIFY:
         case IMB_AUTH_AES_GMAC_192_VERIFY:
         case IMB_AUTH_AES_GMAC_256_VERIFY:
+        case IMB_AUTH_AES_CMAC_VERIFY:
+        case IMB_AUTH_AES_CMAC_256_VERIFY:
                 break;
         case IMB_AUTH_AES_GMAC:
                 if (cipher_mode != IMB_CIPHER_GCM && cipher_mode != IMB_CIPHER_GCM_VERIFY) {
@@ -1878,6 +1880,8 @@ is_job_invalid(IMB_MGR *state, const IMB_JOB *job, const IMB_CIPHER_MODE cipher_
                 break;
         case IMB_AUTH_AES_CMAC:
         case IMB_AUTH_AES_CMAC_256:
+        case IMB_AUTH_AES_CMAC_VERIFY:
+        case IMB_AUTH_AES_CMAC_256_VERIFY:
                 if (job->src == NULL) {
                         imb_set_errno(state, IMB_ERR_JOB_NULL_SRC);
                         return 1;

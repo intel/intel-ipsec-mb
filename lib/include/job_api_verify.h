@@ -19,6 +19,32 @@ _Static_assert(IMB_STATUS_ERROR >= IMB_STATUS_COMPLETED,
                "IMB_STATUS_ERROR must not be below IMB_STATUS_COMPLETED");
 
 /**
+ * @brief Handles an authentication tag mismatch of a job
+ *
+ * Sets the job status to IMB_STATUS_ERROR, clears the cipher output
+ * (if requested) and sets errno to IMB_ERR_JOB_AUTH_VERIFY_FAILED.
+ *
+ * @param [in]     state     pointer to multi-buffer manager
+ * @param [in,out] job       pointer to job
+ * @param [in]     clear_dst non-zero to clear the cipher output
+ */
+__forceinline void
+imb_job_tag_mismatch(IMB_MGR *state, IMB_JOB *job, const int clear_dst)
+{
+        job->status = IMB_STATUS_ERROR;
+
+        /*
+         * Never release plain text of a message that failed verification.
+         * For in-place jobs the cipher text is already overwritten and
+         * dst holds the unauthenticated plain text, so it is cleared too.
+         */
+        if (clear_dst)
+                clear_mem(job->dst, job->msg_len_to_cipher_in_bytes);
+
+        imb_set_errno(state, IMB_ERR_JOB_AUTH_VERIFY_FAILED);
+}
+
+/**
  * @brief Verifies the computed authentication tag of a job
  *
  * Compares the computed tag against the expected tag at auth_tag_input
@@ -64,17 +90,35 @@ imb_job_tag_verify(IMB_MGR *state, IMB_JOB *job, const uint8_t *computed, const 
                 return;
         }
 
-        job->status = IMB_STATUS_ERROR;
+        imb_job_tag_mismatch(state, job, clear_dst);
+}
 
-        /*
-         * Never release plain text of a message that failed verification.
-         * For in-place jobs the cipher text is already overwritten and
-         * dst holds the unauthenticated plain text, so it is cleared too.
-         */
-        if (clear_dst)
-                clear_mem(job->dst, job->msg_len_to_cipher_in_bytes);
+/**
+ * @brief Completes a job returned by a verify out-of-order manager
+ *
+ * The manager compares the tags and sets the job status. On mismatch
+ * the cipher output is cleared if the cipher already ran
+ * (IMB_ORDER_CIPHER_HASH) and errno is set to IMB_ERR_JOB_AUTH_VERIFY_FAILED.
+ *
+ * @param [in]     state pointer to multi-buffer manager
+ * @param [in,out] job   pointer to completed job or NULL
+ *
+ * @return job
+ */
+__forceinline IMB_JOB *
+imb_job_verify_ooo_complete(IMB_MGR *state, IMB_JOB *job)
+{
+        if (job == NULL)
+                return NULL;
 
-        imb_set_errno(state, IMB_ERR_JOB_AUTH_VERIFY_FAILED);
+        /* the verification result is public and it can be branched on */
+        imb_ct_declassify(&job->status, sizeof(job->status));
+
+        if (job->status == IMB_STATUS_ERROR)
+                imb_job_tag_mismatch(state, job,
+                                     job->cipher_mode != IMB_CIPHER_NULL &&
+                                             job->chain_order == IMB_ORDER_CIPHER_HASH);
+        return job;
 }
 
 #endif /* JOB_API_VERIFY_H */

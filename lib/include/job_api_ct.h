@@ -60,6 +60,10 @@ imb_hash_verify_base(const IMB_HASH_ALG hash_alg)
                 return IMB_AUTH_AES_GMAC_192;
         case IMB_AUTH_AES_GMAC_256_VERIFY:
                 return IMB_AUTH_AES_GMAC_256;
+        case IMB_AUTH_AES_CMAC_VERIFY:
+                return IMB_AUTH_AES_CMAC;
+        case IMB_AUTH_AES_CMAC_256_VERIFY:
+                return IMB_AUTH_AES_CMAC_256;
         default:
                 return hash_alg;
         }
@@ -503,7 +507,7 @@ imb_ct_job_mark_hash_src(const IMB_JOB *job, const int secret)
         if (job->cipher_mode != IMB_CIPHER_NULL)
                 return;
 
-        if (!imb_ct_hash_msg_is_secret(job->hash_alg))
+        if (!imb_ct_hash_msg_is_secret(imb_hash_verify_base(job->hash_alg)))
                 return;
 
         imb_ct_secret(job->src + job->hash_start_src_offset_in_bytes, job->msg_len_to_hash_in_bytes,

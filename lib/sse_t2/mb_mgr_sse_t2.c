@@ -120,6 +120,11 @@
 #define FLUSH_JOB_AES256_CMAC_AUTH  flush_job_aes256_cmac_auth_x8_sse
 #define SUBMIT_JOB_AES256_CMAC_AUTH submit_job_aes256_cmac_auth_x8_sse
 
+#define FLUSH_JOB_AES128_CMAC_VERIFY  flush_job_aes128_cmac_verify_x8_sse
+#define SUBMIT_JOB_AES128_CMAC_VERIFY submit_job_aes128_cmac_verify_x8_sse
+#define FLUSH_JOB_AES256_CMAC_VERIFY  flush_job_aes256_cmac_verify_x8_sse
+#define SUBMIT_JOB_AES256_CMAC_VERIFY submit_job_aes256_cmac_verify_x8_sse
+
 /* AES-CFB ONE BLOCK*/
 #define AES_CFB_128_ONE aes_cfb_128_one_sse
 #define AES_CFB_256_ONE aes_cfb_256_one_sse
@@ -305,6 +310,8 @@ reset_ooo_mgrs(IMB_MGR *state)
         /* Init AES-CMAC auth out-of-order fields */
         ooo_mgr_cmac_reset(state->aes_cmac_ooo, 8);
         ooo_mgr_cmac_reset(state->aes256_cmac_ooo, 8);
+        ooo_mgr_cmac_reset(state->aes_cmac_verify_ooo, 8);
+        ooo_mgr_cmac_reset(state->aes256_cmac_verify_ooo, 8);
 
         /* Init SHA1 out-of-order fields */
         ooo_mgr_sha1_reset(state->sha_1_ooo, 2);

@@ -191,6 +191,8 @@ fill_additional_hash_data(struct IMB_JOB *job, void *buff, uint64_t buffsize)
                 break;
         case IMB_AUTH_AES_CMAC:
         case IMB_AUTH_AES_CMAC_256:
+        case IMB_AUTH_AES_CMAC_VERIFY:
+        case IMB_AUTH_AES_CMAC_256_VERIFY:
                 if (job->u.CMAC._key_expanded != NULL)
                         job->u.CMAC._key_expanded = buff;
                 if (job->u.CMAC._skey1 != NULL)

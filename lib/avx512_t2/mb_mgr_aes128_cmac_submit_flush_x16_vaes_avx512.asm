@@ -10,6 +10,7 @@
 %include "include/reg_sizes.inc"
 %include "include/const.inc"
 %include "include/clear_regs.inc"
+%include "include/auth_tag_verify.inc"
 %include "include/align_avx512.inc"
 
 %ifndef AES_CBC_MAC
@@ -17,6 +18,8 @@
 %define AES_CBC_MAC_FLUSH aes128_cbc_mac_flush_vaes_avx512
 %define SUBMIT_JOB_AES_CMAC_AUTH submit_job_aes128_cmac_auth_vaes_avx512
 %define FLUSH_JOB_AES_CMAC_AUTH flush_job_aes128_cmac_auth_vaes_avx512
+%define SUBMIT_JOB_AES_CMAC_VERIFY submit_job_aes128_cmac_verify_vaes_avx512
+%define FLUSH_JOB_AES_CMAC_VERIFY flush_job_aes128_cmac_verify_vaes_avx512
 %define NUM_KEYS 11
 %endif
 
@@ -197,8 +200,9 @@ endstruc
 ;;; AES CMAC job submit & flush
 ;;; ===========================================================================
 ;;; SUBMIT_FLUSH [in] - SUBMIT, FLUSH job selection
-%macro GENERIC_SUBMIT_FLUSH_JOB_AES_CMAC_VAES_AVX512 1
+%macro GENERIC_SUBMIT_FLUSH_JOB_AES_CMAC_VAES_AVX512 1-2 NO_VERIFY
 %define %%SUBMIT_FLUSH %1
+%define %%TAG_MODE     %2 ;; [in] "VERIFY" compares tag with auth_tag_input (default = NO_VERIFY)
 
         ;; Find free lane
         mov     unused_lanes, [state + _aes_cmac_unused_lanes]
@@ -437,6 +441,12 @@ align_label
         mov     tmp4, idx
         shl     tmp4, 4
         lea     tmp3, [state + _aes_cmac_args_IV + tmp4]
+%ifidn %%TAG_MODE, VERIFY
+        mov     tmp4, [job_rax + _auth_tag_input_len_in_bytes]
+        mov     tmp2, [job_rax + _auth_tag_input]
+        vmovdqa xmm0, [tmp3]
+        AUTH_TAG_VERIFY job_rax, tmp2, tmp4, xmm0, xmm1, lane, tmp5, AVX
+%else
         mov     tmp4, [job_rax + _auth_tag_output_len_in_bytes]
         mov     tmp2, [job_rax + _auth_tag_output]
 
@@ -460,6 +470,7 @@ align_label
         kmovq   k1, tmp5
 
         vmovdqu8 [tmp2]{k1}, xmm0
+%endif
 
 align_label
 %%_update_lanes:
@@ -474,7 +485,9 @@ align_label
         mov     job_rax, [state + _aes_cmac_job_in_lane + idx*8]
 
         mov     qword [state + _aes_cmac_job_in_lane + idx*8], 0
+%ifnidn %%TAG_MODE, VERIFY
         or      dword [job_rax + _status], IMB_STATUS_COMPLETED_AUTH
+%endif
 
 %ifdef SAFE_DATA
         vpxor   xmm0, xmm0
@@ -597,6 +610,27 @@ align_function
 FLUSH_JOB_AES_CMAC_AUTH:
         FUNC_SAVE
         GENERIC_SUBMIT_FLUSH_JOB_AES_CMAC_VAES_AVX512 FLUSH
+        FUNC_RESTORE
+        ret
+
+; IMB_JOB * submit_job_aes_cmac_verify_vaes_avx512(MB_MGR_CMAC_OOO *state, IMB_JOB *job)
+; arg 1 : state
+; arg 2 : job
+MKGLOBAL(SUBMIT_JOB_AES_CMAC_VERIFY,function,internal)
+align_function
+SUBMIT_JOB_AES_CMAC_VERIFY:
+        FUNC_SAVE
+        GENERIC_SUBMIT_FLUSH_JOB_AES_CMAC_VAES_AVX512 SUBMIT, VERIFY
+        FUNC_RESTORE
+        ret
+
+; IMB_JOB * flush_job_aes_cmac_verify_vaes_avx512(MB_MGR_CMAC_OOO *state)
+; arg 1 : state
+MKGLOBAL(FLUSH_JOB_AES_CMAC_VERIFY,function,internal)
+align_function
+FLUSH_JOB_AES_CMAC_VERIFY:
+        FUNC_SAVE
+        GENERIC_SUBMIT_FLUSH_JOB_AES_CMAC_VAES_AVX512 FLUSH, VERIFY
         FUNC_RESTORE
         ret
 

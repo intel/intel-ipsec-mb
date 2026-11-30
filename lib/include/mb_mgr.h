@@ -285,6 +285,8 @@ struct IMB_MGR {
         void *snow5g_nia4_ooo;
         void *snow5g_nca4_enc_ooo;
         void *snow5g_nca4_dec_ooo;
+        void *aes_cmac_verify_ooo;
+        void *aes256_cmac_verify_ooo;
         void *end_ooo; /* add new out-of-order managers above this line */
 };
 

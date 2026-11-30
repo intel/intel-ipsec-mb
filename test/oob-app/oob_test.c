@@ -646,6 +646,10 @@ static const struct hash_test_vec hash_tests[] = {
           1 },
         { "AES-GMAC-256-VERIFY", IMB_AUTH_AES_GMAC_256_VERIFY, 16, 1, 16, 1, 12, HASH_GMAC, 1, 1,
           1 },
+        /* AES-CMAC tag verification -- expected tag read from auth_tag_input */
+        { "AES-CMAC-VERIFY", IMB_AUTH_AES_CMAC_VERIFY, 16, 1, 16, 1, 0, HASH_CMAC, 1, 1, 1 },
+        { "AES-CMAC-256-VERIFY", IMB_AUTH_AES_CMAC_256_VERIFY, 16, 1, 16, 1, 0, HASH_CMAC, 1, 1,
+          1 },
         /* GHASH -- tag range 1..16, step 1 */
         { "GHASH", IMB_AUTH_GHASH, 16, 1, 16, 1, 0, HASH_GHASH, 16, 16, 16 },
         /* POLY1305 -- fixed 16 only */

@@ -15,6 +15,8 @@
 %define IMB_STATUS_COMPLETED_AUTH       2
 %define IMB_STATUS_COMPLETED            3
 %define IMB_STATUS_INVALID_ARGS         4
+%define IMB_STATUS_INTERNAL_ERROR       5
+%define IMB_STATUS_ERROR                6
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;;; Define IMB_JOB structure

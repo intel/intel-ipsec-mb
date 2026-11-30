@@ -111,6 +111,10 @@ const struct str_value_mapping hash_algo_str_map[] = {
           .values.job_params = { .hash_alg = IMB_AUTH_AES_GMAC_192_VERIFY } },
         { .name = "AES-GMAC-256-VERIFY",
           .values.job_params = { .hash_alg = IMB_AUTH_AES_GMAC_256_VERIFY } },
+        { .name = "AES-CMAC-128-VERIFY",
+          .values.job_params = { .hash_alg = IMB_AUTH_AES_CMAC_VERIFY } },
+        { .name = "AES-CMAC-256-VERIFY",
+          .values.job_params = { .hash_alg = IMB_AUTH_AES_CMAC_256_VERIFY } },
         { .name = "AES-CMAC-256", .values.job_params = { .hash_alg = IMB_AUTH_AES_CMAC_256 } },
         { .name = "POLY1305", .values.job_params = { .hash_alg = IMB_AUTH_POLY1305 } },
         { .name = "GHASH", .values.job_params = { .hash_alg = IMB_AUTH_GHASH } },
@@ -265,6 +269,8 @@ const uint8_t auth_tag_len_bytes[] = {
         16,                        /* IMB_AUTH_AES_GMAC_128_VERIFY */
         16,                        /* IMB_AUTH_AES_GMAC_192_VERIFY */
         16,                        /* IMB_AUTH_AES_GMAC_256_VERIFY */
+        16,                        /* IMB_AUTH_AES_CMAC_VERIFY */
+        16,                        /* IMB_AUTH_AES_CMAC_256_VERIFY */
 };
 
 /* Minimum, maximum and step values of key sizes */

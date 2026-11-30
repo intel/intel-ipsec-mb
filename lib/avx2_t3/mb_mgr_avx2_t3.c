@@ -136,6 +136,11 @@
 #define FLUSH_JOB_AES256_CMAC_AUTH  flush_job_aes256_cmac_auth_vaes_avx2
 #define SUBMIT_JOB_AES256_CMAC_AUTH submit_job_aes256_cmac_auth_vaes_avx2
 
+#define FLUSH_JOB_AES128_CMAC_VERIFY  flush_job_aes128_cmac_verify_vaes_avx2
+#define SUBMIT_JOB_AES128_CMAC_VERIFY submit_job_aes128_cmac_verify_vaes_avx2
+#define FLUSH_JOB_AES256_CMAC_VERIFY  flush_job_aes256_cmac_verify_vaes_avx2
+#define SUBMIT_JOB_AES256_CMAC_VERIFY submit_job_aes256_cmac_verify_vaes_avx2
+
 /* AES-CFB */
 #define AES_CFB_128_ONE aes_cfb_128_one_avx
 #define AES_CFB_256_ONE aes_cfb_256_one_avx
@@ -308,6 +313,8 @@ reset_ooo_mgrs(IMB_MGR *state)
         /* Init AES-CMAC auth out-of-order fields */
         ooo_mgr_cmac_reset(state->aes_cmac_ooo, 16);
         ooo_mgr_cmac_reset(state->aes256_cmac_ooo, 16);
+        ooo_mgr_cmac_reset(state->aes_cmac_verify_ooo, 16);
+        ooo_mgr_cmac_reset(state->aes256_cmac_verify_ooo, 16);
 
         /* Init SHA1 out-of-order fields */
         ooo_mgr_sha1_reset(state->sha_1_ooo, AVX2_NUM_SHA1_LANES);

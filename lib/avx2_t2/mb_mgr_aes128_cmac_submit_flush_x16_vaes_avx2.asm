@@ -11,6 +11,7 @@
 %include "include/const.inc"
 %include "include/clear_regs.inc"
 %include "include/memcpy.inc"
+%include "include/auth_tag_verify.inc"
 %include "include/align_avx.inc"
 
 %ifndef AES_ENC_X16
@@ -18,6 +19,8 @@
 %define NUM_KEYS 11
 %define SUBMIT_JOB_AES_ENC submit_job_aes128_cmac_auth_vaes_avx2
 %define FLUSH_JOB_AES_ENC flush_job_aes128_cmac_auth_vaes_avx2
+%define SUBMIT_JOB_AES_CMAC_VERIFY submit_job_aes128_cmac_verify_vaes_avx2
+%define FLUSH_JOB_AES_CMAC_VERIFY flush_job_aes128_cmac_verify_vaes_avx2
 %endif
 
 ; void AES_ENC_X16(AES_ARGS_X16 *args, UINT64 len_in_bytes);
@@ -283,8 +286,9 @@ align_label
 ; Handle both SUBMIT and FLUSH calls for AES CMAC
 ; Allows to process 16 lanes in parallel
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-%macro SUBMIT_FLUSH_AES_ENC 1
+%macro SUBMIT_FLUSH_AES_ENC 1-2 NO_VERIFY
 %define %%SUBMIT_FLUSH          %1
+%define %%TAG_MODE     %2 ;; [in] "VERIFY" compares tag with auth_tag_input (default = NO_VERIFY)
 
 %if %%SUBMIT_FLUSH == SUBMIT
         ;; Get indexes of unused lanes
@@ -474,6 +478,12 @@ align_label
         mov     TMP_GP_1, idx
         shl     TMP_GP_1, 4
         lea     TMP_GP_3, [state + _aes_cmac_args_IV + TMP_GP_1]
+%ifidn %%TAG_MODE, VERIFY
+        mov     TMP_GP_1, [job_rax + _auth_tag_input_len_in_bytes]
+        mov     TMP_GP_2, [job_rax + _auth_tag_input]
+        vmovdqa XMM_TMP_0, [TMP_GP_3]
+        AUTH_TAG_VERIFY job_rax, TMP_GP_2, TMP_GP_1, XMM_TMP_0, XMM_TMP_1, lane, iv, AVX
+%else
         mov     TMP_GP_1, [job_rax + _auth_tag_output_len_in_bytes]
         mov     TMP_GP_2, [job_rax + _auth_tag_output]
 
@@ -488,6 +498,7 @@ align_label
 align_label
 %%_ne_16_copy:
         memcpy_avx_16 TMP_GP_2, TMP_GP_3, TMP_GP_1, lane, iv
+%endif
 
 align_label
 %%_update_lanes:
@@ -502,7 +513,9 @@ align_label
         mov     job_rax, [state + _aes_cmac_job_in_lane + idx*8]
 
         mov     qword [state + _aes_cmac_job_in_lane + idx*8], 0
+%ifnidn %%TAG_MODE, VERIFY
         or      dword [job_rax + _status], IMB_STATUS_COMPLETED_AUTH
+%endif
 
 %ifdef SAFE_DATA
         ;; Clear expanded keys
@@ -616,6 +629,27 @@ MKGLOBAL(FLUSH_JOB_AES_ENC,function,internal)
 FLUSH_JOB_AES_ENC:
         FUNC_SAVE
         SUBMIT_FLUSH_AES_ENC FLUSH
+        FUNC_RESTORE
+        ret
+
+; JOB* SUBMIT_JOB_AES_CMAC_VERIFY(MB_MGR_CMAC_OOO *state, IMB_JOB *job)
+; arg 1 : state
+; arg 2 : job
+MKGLOBAL(SUBMIT_JOB_AES_CMAC_VERIFY,function,internal)
+align_function
+SUBMIT_JOB_AES_CMAC_VERIFY:
+        FUNC_SAVE
+        SUBMIT_FLUSH_AES_ENC SUBMIT, VERIFY
+        FUNC_RESTORE
+        ret
+
+; JOB* FLUSH_JOB_AES_CMAC_VERIFY(MB_MGR_CMAC_OOO *state)
+; arg 1 : state
+MKGLOBAL(FLUSH_JOB_AES_CMAC_VERIFY,function,internal)
+align_function
+FLUSH_JOB_AES_CMAC_VERIFY:
+        FUNC_SAVE
+        SUBMIT_FLUSH_AES_ENC FLUSH, VERIFY
         FUNC_RESTORE
         ret
 mksection stack-noexec

@@ -13,6 +13,7 @@
 
 %include "include/reg_sizes.inc"
 %include "include/memcpy.inc"
+%include "include/auth_tag_verify.inc"
 %include "include/const.inc"
 %include "include/align_sse.inc"
 ;%define DO_DBGPRINT
@@ -134,9 +135,10 @@ endstruc
 ;;; AES CMAC job submit & flush
 ;;; ===========================================================================
 ;;; SUBMIT_FLUSH [in] - SUBMIT, FLUSH job selection
-%macro GENERIC_SUBMIT_FLUSH_JOB_AES_CMAC_SSE 2
+%macro GENERIC_SUBMIT_FLUSH_JOB_AES_CMAC_SSE 2-3 NO_VERIFY
 %define %%SUBMIT_FLUSH %1 ;; [in] "SUBMIT" or "FLUSH" selection
 %define %%AES_CBC_MAC  %2 ;; [in] function to process CBC MAC algorithm on all lanes
+%define %%TAG_MODE     %3 ;; [in] "VERIFY" compares tag with auth_tag_input (default = NO_VERIFY)
         ;; Find free lane
         mov     unused_lanes, [state + _aes_cmac_unused_lanes]
 
@@ -374,6 +376,12 @@ align_label
         mov     tmp4, idx
         shl     tmp4, 4
         lea     tmp3, [state + _aes_cmac_args_IV + tmp4]
+%ifidn %%TAG_MODE, VERIFY
+        mov     tmp4, [job_rax + _auth_tag_input_len_in_bytes]
+        mov     tmp2, [job_rax + _auth_tag_input]
+        movdqa  xmm0, [tmp3]
+        AUTH_TAG_VERIFY job_rax, tmp2, tmp4, xmm0, xmm1, lane, iv, SSE
+%else
         mov     tmp4, [job_rax + _auth_tag_output_len_in_bytes]
         mov     tmp2, [job_rax + _auth_tag_output]
 
@@ -388,6 +396,7 @@ align_label
 align_label
 %%_ne_16_copy:
         memcpy_sse_16 tmp2, tmp3, tmp4, lane, iv
+%endif
 
 align_label
 %%_update_lanes:
@@ -401,7 +410,9 @@ align_label
         mov     job_rax, [state + _aes_cmac_job_in_lane + idx*8]
 
         mov     qword [state + _aes_cmac_job_in_lane + idx*8], 0
+%ifnidn %%TAG_MODE, VERIFY
         or      dword [job_rax + _status], IMB_STATUS_COMPLETED_AUTH
+%endif
 
 %ifdef SAFE_DATA
         pxor    xmm0, xmm0
