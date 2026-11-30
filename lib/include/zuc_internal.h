@@ -667,32 +667,6 @@ asm_ZucGenKeystream4B_8_gfni_avx2(ZucState8_t *pState, uint32_t *pKeyStr[8]);
  *
  * @description
  *      Definition of the external function that implements the working
- *      stage of the ZUC algorithm. The function will generate 8 bytes of
- *      keystream for sixteen packets in parallel.
- *
- * @param[in] pState                Pointer to a ZUC state structure of type
- *                                  @ref ZucState16_t
- *
- * @param[in,out] pKeyStr           Array of pointers to 16 input buffers
- *                                  that will contain the generated keystream
- *                                  for these 16 packets.
- *
- * @param[in] key_off               Starting offset for writing KS.
- *
- * @pre
- *      A successful call to @ref asm_ZucInitialization_16 to initialize the ZUC
- *      state.
- *
- *****************************************************************************/
-IMB_DLL_LOCAL void
-asm_ZucGenKeystream8B_16_gfni_avx512(ZucState16_t *pState, uint32_t *pKeyStr,
-                                     const unsigned key_off);
-
-/**
- ******************************************************************************
- *
- * @description
- *      Definition of the external function that implements the working
  *      stage of the ZUC algorithm. The function will generate N*4 bytes of
  *      keystream for sixteen packets in parallel.
  *

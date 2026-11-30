@@ -12,7 +12,6 @@
 %define ZUCNEA6_LFSR_LOAD asm_ZucNEA6LfsrLoad_gfni_avx512
 %define ZUC128_REMAINDER_16 asm_Eia3RemainderAVX512_16_VPCLMUL
 %define ZUC_KEYGEN64B_16 asm_ZucGenKeystream64B_16_gfni_avx512
-%define ZUC_KEYGEN8B_16 asm_ZucGenKeystream8B_16_gfni_avx512
 %define ZUC_KEYGEN_16 asm_ZucGenKeystream_16_gfni_avx512
 %define ZUC_KEYGEN64B_SKIP8_16 asm_ZucGenKeystream64B_16_skip8_gfni_avx512
 %define ZUC_KEYGEN_SKIP8_16 asm_ZucGenKeystream_16_skip8_gfni_avx512
@@ -612,25 +611,24 @@ mksection .text
 ;
 ; Calculates X0-X3 from LFSR registers
 ;
-%macro  BITS_REORG16 17-18
+%macro  BITS_REORG16 16-17
 %define %%STATE         %1  ; [in] ZUC state
 %define %%ROUND_NUM     %2  ; [in] Round number (register or constant)
 %define %%TMP           %3  ; [clobbered] Temporary GP register (used when ROUND_NUM is a register), or "no_reg"
-%define %%LANE_MASK     %4  ; [in] Mask register with lanes to update
-%define %%LFSR_0        %5  ; [clobbered] LFSR_0
-%define %%LFSR_2        %6  ; [clobbered] LFSR_2
-%define %%LFSR_5        %7  ; [clobbered] LFSR_5
-%define %%LFSR_7        %8  ; [clobbered] LFSR_7
-%define %%LFSR_9        %9  ; [clobbered] LFSR_9
-%define %%LFSR_11       %10  ; [clobbered] LFSR_11
-%define %%LFSR_14       %11 ; [clobbered] LFSR_14
-%define %%LFSR_15       %12 ; [clobbered] LFSR_15
-%define %%ZTMP          %13 ; [clobbered] Temporary ZMM register
-%define %%BLEND_KMASK   %14 ; [in] Blend K-mask
-%define %%X0            %15 ; [out] ZMM register containing X0 of all lanes
-%define %%X1            %16 ; [out] ZMM register containing X1 of all lanes
-%define %%X2            %17 ; [out] ZMM register containing X2 of all lanes
-%define %%X3            %18 ; [out] ZMM register containing X3 of all lanes (only for work mode)
+%define %%LFSR_0        %4  ; [clobbered] LFSR_0
+%define %%LFSR_2        %5  ; [clobbered] LFSR_2
+%define %%LFSR_5        %6  ; [clobbered] LFSR_5
+%define %%LFSR_7        %7  ; [clobbered] LFSR_7
+%define %%LFSR_9        %8  ; [clobbered] LFSR_9
+%define %%LFSR_11       %9  ; [clobbered] LFSR_11
+%define %%LFSR_14       %10 ; [clobbered] LFSR_14
+%define %%LFSR_15       %11 ; [clobbered] LFSR_15
+%define %%ZTMP          %12 ; [clobbered] Temporary ZMM register
+%define %%BLEND_KMASK   %13 ; [in] Blend K-mask
+%define %%X0            %14 ; [out] ZMM register containing X0 of all lanes
+%define %%X1            %15 ; [out] ZMM register containing X1 of all lanes
+%define %%X2            %16 ; [out] ZMM register containing X2 of all lanes
+%define %%X3            %17 ; [out] ZMM register containing X3 of all lanes (only for work mode)
 
 %ifnum %%ROUND_NUM
         vmovdqa64   %%LFSR_15, [%%STATE + ((15 + %%ROUND_NUM) % 16)*64]
@@ -639,7 +637,7 @@ mksection .text
         vmovdqa64   %%LFSR_9,  [%%STATE + (( 9 + %%ROUND_NUM) % 16)*64]
         vmovdqa64   %%LFSR_7,  [%%STATE + (( 7 + %%ROUND_NUM) % 16)*64]
         vmovdqa64   %%LFSR_5,  [%%STATE + (( 5 + %%ROUND_NUM) % 16)*64]
-%if (%0 == 18) ; Only needed when generating X3 (for "working" mode)
+%if (%0 == 17) ; Only needed when generating X3 (for "working" mode)
         vmovdqa64   %%LFSR_2,  [%%STATE + (( 2 + %%ROUND_NUM) % 16)*64]
         vmovdqa64   %%LFSR_0,  [%%STATE + (( 0 + %%ROUND_NUM) % 16)*64]
 %endif
@@ -650,7 +648,7 @@ mksection .text
         LOAD_LFSR %%STATE, %%ROUND_NUM, 9, %%TMP, %%LFSR_9
         LOAD_LFSR %%STATE, %%ROUND_NUM, 7, %%TMP, %%LFSR_7
         LOAD_LFSR %%STATE, %%ROUND_NUM, 5, %%TMP, %%LFSR_5
-%if (%0 == 18) ; Only needed when generating X3 (for "working" mode)
+%if (%0 == 17) ; Only needed when generating X3 (for "working" mode)
         LOAD_LFSR %%STATE, %%ROUND_NUM, 2, %%TMP, %%LFSR_2
         LOAD_LFSR %%STATE, %%ROUND_NUM, 0, %%TMP, %%LFSR_0
 %endif
@@ -663,7 +661,7 @@ mksection .text
         vpshldd %%X0, %%LFSR_15, %%LFSR_14, 16
         vpshldd %%X1, %%LFSR_11, %%LFSR_9, 16
         vpshldd %%X2, %%LFSR_7, %%LFSR_5, 16
-%if (%0 == 18)
+%if (%0 == 17)
         vpslld  %%LFSR_0, 1
         vpshldd %%X3, %%LFSR_2, %%LFSR_0, 16
 %endif
@@ -1356,7 +1354,7 @@ mksection .text
 
 align_loop
 %%start_loop_init:
-        BITS_REORG16 %%STATE, %%TMP, %%TMP2, %%INIT_LANE_KMASK, %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, \
+        BITS_REORG16 %%STATE, %%TMP, %%TMP2, %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, \
                         %%ZTMP7, %%ZTMP8, %%ZTMP9, %%BLEND_KMASK, %%X0, %%X1, %%X2
         NONLIN_FUN16 %%STATE, %%X0, %%X1, %%X2, %%R1, %%R2, \
                         %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, %%W
@@ -1376,7 +1374,7 @@ align_label
 %%exit_loop_init:
 
         ; And once more, initial round from keygen phase = 33 times
-        BITS_REORG16 %%STATE, 0, no_reg, %%INIT_LANE_KMASK, %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, %%ZTMP7, \
+        BITS_REORG16 %%STATE, 0, no_reg, %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, %%ZTMP7, \
                         %%ZTMP8, %%ZTMP9, %%BLEND_KMASK, %%X0, %%X1, %%X2
         NONLIN_FUN16 %%STATE, %%X0, %%X1, %%X2, %%R1, %%R2, \
                         %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6
@@ -1525,7 +1523,7 @@ ZUCNEA6_INIT:
 
         ; Store all 4 bytes of keystream in a single 64-byte buffer
 %if (%%NUM_ROUNDS <= %%SKIP_ROUNDS)
-        BITS_REORG16 pState, 1, no_reg, %%FULL_LANE_KMASK, %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, \
+        BITS_REORG16 pState, 1, no_reg, %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, \
                         %%ZTMP7, %%ZTMP8, %%ZTMP9, %%BLEND_KMASK, %%X0, %%X1, %%X2, %%KSTR1
         NONLIN_FUN16 pState, %%X0, %%X1, %%X2, %%R1, %%R2, \
                         %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, %%W
@@ -1543,7 +1541,7 @@ ZUCNEA6_INIT:
 align_loop
 %%start_loop_kstr:
         inc     r15
-        BITS_REORG16 pState, r15, r14, %%ALL_KMASK, %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, \
+        BITS_REORG16 pState, r15, r14, %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, \
                         %%ZTMP7, %%ZTMP8, %%ZTMP9, %%BLEND_KMASK, %%X0, %%X1, %%X2, %%KSTR1
         NONLIN_FUN16 pState, %%X0, %%X1, %%X2, %%R1, %%R2, \
                         %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, %%W
@@ -1571,7 +1569,7 @@ align_loop
         je      %%exit_loop_kstr_skip_rounds
 
         inc     r15
-        BITS_REORG16 pState, r15, r14, %%FULL_LANE_KMASK, %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, \
+        BITS_REORG16 pState, r15, r14, %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, \
                         %%ZTMP7, %%ZTMP8, %%ZTMP9, %%BLEND_KMASK, %%X0, %%X1, %%X2, %%KSTR1
         NONLIN_FUN16 pState, %%X0, %%X1, %%X2, %%R1, %%R2, \
                         %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, %%W
@@ -1847,7 +1845,7 @@ align_loop
         ; Load read-only registers
         vmovdqa64   %%MASK31, [rel mask31]
 
-        BITS_REORG16 %%STATE, %%N, no_reg, %%ALL_KMASK, %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, \
+        BITS_REORG16 %%STATE, %%N, no_reg, %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, \
                         %%ZTMP7, %%ZTMP8, %%ZTMP9, %%BLEND_KMASK, %%X0, %%X1, %%X2, APPEND(%%KS_, %%idx)
         NONLIN_FUN16 %%STATE, %%X0, %%X1, %%X2, %%R1, %%R2, \
                         %%ZTMP1, %%ZTMP2, %%ZTMP3, %%ZTMP4, %%ZTMP5, %%ZTMP6, %%ZTMP7
@@ -2006,24 +2004,6 @@ ZUC_KEYGEN64B_SKIP8_16:
         FUNC_SAVE
 
         KEYGEN_16_AVX512 16, arg3, 2, arg4
-
-        FUNC_RESTORE
-
-        ret
-
-;;
-;; void asm_ZucGenKeystream8B_16_gfni_avx512(state16_t *pSta, u32* pKeyStr[16],
-;;                                      const u32 key_off)
-;;
-align_function
-MKGLOBAL(ZUC_KEYGEN8B_16,function,internal)
-align_function
-ZUC_KEYGEN8B_16:
-        endbranch64
-
-        FUNC_SAVE
-
-        KEYGEN_16_AVX512 2, arg3, 0
 
         FUNC_RESTORE
 
@@ -2629,7 +2609,7 @@ ci_no_final_rounds:
         vmovdqa32       zmm14, [rax + OFS_R2]
 
         ;; BITS_REORG16 at ROUND_NUM=1 (constant; no TMP register needed)
-        BITS_REORG16 rax, 1, no_reg, k3, zmm1, zmm2, zmm3, zmm4, zmm5, zmm6, \
+        BITS_REORG16 rax, 1, no_reg, zmm1, zmm2, zmm3, zmm4, zmm5, zmm6, \
                         zmm7, zmm8, zmm9, k1, zmm10, zmm11, zmm12
 
         ;; NONLIN_FUN16: update R1/R2; 12-param form (no W output needed)
