@@ -73,12 +73,9 @@ endstruc
 ;;; ===========================================================================
 
 ;;; ===========================================================================
-;;; AES CMAC job submit & flush
+;;; Saves callee-saved registers and sets up the stack frame
 ;;; ===========================================================================
-;;; SUBMIT_FLUSH [in] - SUBMIT, FLUSH job selection
-%macro GENERIC_SUBMIT_FLUSH_JOB_AES_CMAC_SSE 2
-%define %%SUBMIT_FLUSH %1 ;; [in] "SUBMIT" or "FLUSH" selection
-%define %%AES_CBC_MAC  %2 ;; [in] function to process CBC MAC algorithm on all lanes
+%macro FUNC_SAVE 0
         mov     rax, rsp
         sub     rsp, STACK_size
         and     rsp, -16
@@ -104,7 +101,42 @@ endstruc
         movdqa  [rsp + _xmm_save + 16*9], xmm15
 %endif
         mov     [rsp + _rsp_save], rax  ; original SP
+%endmacro
 
+;;; ===========================================================================
+;;; Restores callee-saved registers and the stack pointer
+;;; ===========================================================================
+%macro FUNC_RESTORE 0
+        mov     rbx, [rsp + _gpr_save + 8*0]
+        mov     rbp, [rsp + _gpr_save + 8*1]
+        mov     r12, [rsp + _gpr_save + 8*2]
+        mov     r13, [rsp + _gpr_save + 8*3]
+        mov     r14, [rsp + _gpr_save + 8*4]
+        mov     r15, [rsp + _gpr_save + 8*5]
+%ifndef LINUX
+        mov     rsi, [rsp + _gpr_save + 8*6]
+        mov     rdi, [rsp + _gpr_save + 8*7]
+        movdqa  xmm6,  [rsp + _xmm_save + 16*0]
+        movdqa  xmm7,  [rsp + _xmm_save + 16*1]
+        movdqa  xmm8,  [rsp + _xmm_save + 16*2]
+        movdqa  xmm9,  [rsp + _xmm_save + 16*3]
+        movdqa  xmm10, [rsp + _xmm_save + 16*4]
+        movdqa  xmm11, [rsp + _xmm_save + 16*5]
+        movdqa  xmm12, [rsp + _xmm_save + 16*6]
+        movdqa  xmm13, [rsp + _xmm_save + 16*7]
+        movdqa  xmm14, [rsp + _xmm_save + 16*8]
+        movdqa  xmm15, [rsp + _xmm_save + 16*9]
+%endif
+        mov     rsp, [rsp + _rsp_save]  ; original SP
+%endmacro
+
+;;; ===========================================================================
+;;; AES CMAC job submit & flush
+;;; ===========================================================================
+;;; SUBMIT_FLUSH [in] - SUBMIT, FLUSH job selection
+%macro GENERIC_SUBMIT_FLUSH_JOB_AES_CMAC_SSE 2
+%define %%SUBMIT_FLUSH %1 ;; [in] "SUBMIT" or "FLUSH" selection
+%define %%AES_CBC_MAC  %2 ;; [in] function to process CBC MAC algorithm on all lanes
         ;; Find free lane
         mov     unused_lanes, [state + _aes_cmac_unused_lanes]
 
@@ -377,35 +409,6 @@ align_label
         movdqa  [state + _aes_cmac_scratch + idx], xmm0
         movdqa  [state + _aes_cmac_args_IV + idx], xmm0
 %endif
-
-align_label
-%%_return:
-        mov     rbx, [rsp + _gpr_save + 8*0]
-        mov     rbp, [rsp + _gpr_save + 8*1]
-        mov     r12, [rsp + _gpr_save + 8*2]
-        mov     r13, [rsp + _gpr_save + 8*3]
-        mov     r14, [rsp + _gpr_save + 8*4]
-        mov     r15, [rsp + _gpr_save + 8*5]
-%ifndef LINUX
-        mov     rsi, [rsp + _gpr_save + 8*6]
-        mov     rdi, [rsp + _gpr_save + 8*7]
-        movdqa  xmm6,  [rsp + _xmm_save + 16*0]
-        movdqa  xmm7,  [rsp + _xmm_save + 16*1]
-        movdqa  xmm8,  [rsp + _xmm_save + 16*2]
-        movdqa  xmm9,  [rsp + _xmm_save + 16*3]
-        movdqa  xmm10, [rsp + _xmm_save + 16*4]
-        movdqa  xmm11, [rsp + _xmm_save + 16*5]
-        movdqa  xmm12, [rsp + _xmm_save + 16*6]
-        movdqa  xmm13, [rsp + _xmm_save + 16*7]
-        movdqa  xmm14, [rsp + _xmm_save + 16*8]
-        movdqa  xmm15, [rsp + _xmm_save + 16*9]
-%endif
-        mov     rsp, [rsp + _rsp_save]  ; original SP
-        ret
-
-align_label
-%%_return_null:
-        xor     job_rax, job_rax
         jmp     %%_return
 
 %ifidn %%SUBMIT_FLUSH, SUBMIT
@@ -442,5 +445,12 @@ align_label
         jmp     %%_not_complete_block
 
 %endif
+
+align_label
+%%_return_null:
+        xor     job_rax, job_rax
+
+align_label
+%%_return:
 %endmacro
 %endif ;; MB_MGR_AES_CMAC_SUBMIT_FLUSH_SSE_INC

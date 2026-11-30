@@ -50,14 +50,20 @@ extern aes256_cbc_mac_x8_sse
 MKGLOBAL(submit_job_aes128_cmac_auth_x8_sse,function,internal)
 align_function
 submit_job_aes128_cmac_auth_x8_sse:
+        FUNC_SAVE
         GENERIC_SUBMIT_FLUSH_JOB_AES_CMAC_SSE SUBMIT, aes128_cbc_mac_x8_sse
+        FUNC_RESTORE
+        ret
 
 ; IMB_JOB * flush_job_aes128_cmac_auth_x8_sse(MB_MGR_CMAC_OOO *state)
 ; arg 1 : state
 MKGLOBAL(flush_job_aes128_cmac_auth_x8_sse,function,internal)
 align_function
 flush_job_aes128_cmac_auth_x8_sse:
+        FUNC_SAVE
         GENERIC_SUBMIT_FLUSH_JOB_AES_CMAC_SSE FLUSH, aes128_cbc_mac_x8_sse
+        FUNC_RESTORE
+        ret
 
 ; IMB_JOB * submit_job_aes256_cmac_auth_x8_sse(MB_MGR_CMAC_OOO *state, IMB_JOB *job)
 ; arg 1 : state
@@ -65,13 +71,19 @@ flush_job_aes128_cmac_auth_x8_sse:
 MKGLOBAL(submit_job_aes256_cmac_auth_x8_sse,function,internal)
 align_function
 submit_job_aes256_cmac_auth_x8_sse:
+        FUNC_SAVE
         GENERIC_SUBMIT_FLUSH_JOB_AES_CMAC_SSE SUBMIT, aes256_cbc_mac_x8_sse
+        FUNC_RESTORE
+        ret
 
 ; IMB_JOB * flush_job_aes256_cmac_auth_x8_sse(MB_MGR_CMAC_OOO *state)
 ; arg 1 : state
 MKGLOBAL(flush_job_aes256_cmac_auth_x8_sse,function,internal)
 align_function
 flush_job_aes256_cmac_auth_x8_sse:
+        FUNC_SAVE
         GENERIC_SUBMIT_FLUSH_JOB_AES_CMAC_SSE FLUSH, aes256_cbc_mac_x8_sse
+        FUNC_RESTORE
+        ret
 
 mksection stack-noexec

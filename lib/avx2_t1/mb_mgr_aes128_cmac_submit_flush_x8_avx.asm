@@ -116,12 +116,9 @@ endstruc
 ;;; ===========================================================================
 
 ;;; ===========================================================================
-;;; AES CMAC job submit & flush
+;;; Saves callee-saved registers and sets up the stack frame
 ;;; ===========================================================================
-;;; SUBMIT_FLUSH [in] - SUBMIT, FLUSH job selection
-%macro GENERIC_SUBMIT_FLUSH_JOB_AES_CMAC_AVX 1
-%define %%SUBMIT_FLUSH %1
-
+%macro FUNC_SAVE 0
         mov     rax, rsp
         sub     rsp, STACK_size
         and     rsp, -16
@@ -147,6 +144,41 @@ endstruc
         vmovdqa [rsp + _xmm_save + 16*9], xmm15
 %endif
         mov     [rsp + _rsp_save], rax  ; original SP
+%endmacro
+
+;;; ===========================================================================
+;;; Restores callee-saved registers and the stack pointer
+;;; ===========================================================================
+%macro FUNC_RESTORE 0
+        mov     rbx, [rsp + _gpr_save + 8*0]
+        mov     rbp, [rsp + _gpr_save + 8*1]
+        mov     r12, [rsp + _gpr_save + 8*2]
+        mov     r13, [rsp + _gpr_save + 8*3]
+        mov     r14, [rsp + _gpr_save + 8*4]
+        mov     r15, [rsp + _gpr_save + 8*5]
+%ifndef LINUX
+        mov     rsi, [rsp + _gpr_save + 8*6]
+        mov     rdi, [rsp + _gpr_save + 8*7]
+        vmovdqa xmm6,  [rsp + _xmm_save + 16*0]
+        vmovdqa xmm7,  [rsp + _xmm_save + 16*1]
+        vmovdqa xmm8,  [rsp + _xmm_save + 16*2]
+        vmovdqa xmm9,  [rsp + _xmm_save + 16*3]
+        vmovdqa xmm10, [rsp + _xmm_save + 16*4]
+        vmovdqa xmm11, [rsp + _xmm_save + 16*5]
+        vmovdqa xmm12, [rsp + _xmm_save + 16*6]
+        vmovdqa xmm13, [rsp + _xmm_save + 16*7]
+        vmovdqa xmm14, [rsp + _xmm_save + 16*8]
+        vmovdqa xmm15, [rsp + _xmm_save + 16*9]
+%endif
+        mov     rsp, [rsp + _rsp_save]  ; original SP
+%endmacro
+
+;;; ===========================================================================
+;;; AES CMAC job submit & flush
+;;; ===========================================================================
+;;; SUBMIT_FLUSH [in] - SUBMIT, FLUSH job selection
+%macro GENERIC_SUBMIT_FLUSH_JOB_AES_CMAC_AVX 1
+%define %%SUBMIT_FLUSH %1
 
         ;; Find free lane
         mov     unused_lanes, [state + _aes_cmac_unused_lanes]
@@ -276,12 +308,12 @@ align_label
 %assign I 0
 %rep 8
         cmp     qword [state + _aes_cmac_job_in_lane + I*8], 0
-        jne     APPEND(skip_,I)
+        jne     APPEND(%%_skip_,I)
         mov     [state + _aes_cmac_args_in + I*8], tmp2
         mov     [state + _aes_cmac_args_keys + I*8], tmp3
         vmovdqa [state + _aes_cmac_args_IV + I*16], xmm2
         vpor    xmm0, [rel len_masks + 16*I]
-APPEND(skip_,I):
+APPEND(%%_skip_,I):
 %assign I (I+1)
 %endrep
         ;; Find min length
@@ -298,9 +330,9 @@ align_loop
 %assign I 0
 %rep 8
         cmp     qword [state + _aes_cmac_job_in_lane + I*8], tmp3
-        jne     APPEND(skip2_,I)
+        jne     APPEND(%%_skip2_,I)
         mov     [state + _aes_cmac_args_in + I*8], tmp2
-APPEND(skip2_,I):
+APPEND(%%_skip2_,I):
 %assign I (I+1)
 %endrep
 
@@ -413,35 +445,6 @@ align_label
         vmovdqa [state + _aes_cmac_scratch + idx], xmm0
         vmovdqa [state + _aes_cmac_args_IV + idx], xmm0
 %endif
-
-align_label
-%%_return:
-        mov     rbx, [rsp + _gpr_save + 8*0]
-        mov     rbp, [rsp + _gpr_save + 8*1]
-        mov     r12, [rsp + _gpr_save + 8*2]
-        mov     r13, [rsp + _gpr_save + 8*3]
-        mov     r14, [rsp + _gpr_save + 8*4]
-        mov     r15, [rsp + _gpr_save + 8*5]
-%ifndef LINUX
-        mov     rsi, [rsp + _gpr_save + 8*6]
-        mov     rdi, [rsp + _gpr_save + 8*7]
-        vmovdqa xmm6,  [rsp + _xmm_save + 16*0]
-        vmovdqa xmm7,  [rsp + _xmm_save + 16*1]
-        vmovdqa xmm8,  [rsp + _xmm_save + 16*2]
-        vmovdqa xmm9,  [rsp + _xmm_save + 16*3]
-        vmovdqa xmm10, [rsp + _xmm_save + 16*4]
-        vmovdqa xmm11, [rsp + _xmm_save + 16*5]
-        vmovdqa xmm12, [rsp + _xmm_save + 16*6]
-        vmovdqa xmm13, [rsp + _xmm_save + 16*7]
-        vmovdqa xmm14, [rsp + _xmm_save + 16*8]
-        vmovdqa xmm15, [rsp + _xmm_save + 16*9]
-%endif
-        mov     rsp, [rsp + _rsp_save]  ; original SP
-        ret
-
-align_label
-%%_return_null:
-        xor     job_rax, job_rax
         jmp     %%_return
 
 %ifidn %%SUBMIT_FLUSH, SUBMIT
@@ -478,6 +481,13 @@ align_label
         jmp     %%_not_complete_block
 
 %endif
+
+align_label
+%%_return_null:
+        xor     job_rax, job_rax
+
+align_label
+%%_return:
 %endmacro
 
 align_function
@@ -486,13 +496,19 @@ align_function
 ; arg 2 : job
 MKGLOBAL(SUBMIT_JOB_AES_CMAC_AUTH,function,internal)
 SUBMIT_JOB_AES_CMAC_AUTH:
+        FUNC_SAVE
         GENERIC_SUBMIT_FLUSH_JOB_AES_CMAC_AVX SUBMIT
+        FUNC_RESTORE
+        ret
 
 ; IMB_JOB * flush_job_aes_cmac_auth_avx(MB_MGR_CMAC_OOO *state)
 ; arg 1 : state
 MKGLOBAL(FLUSH_JOB_AES_CMAC_AUTH,function,internal)
 align_function
 FLUSH_JOB_AES_CMAC_AUTH:
+        FUNC_SAVE
         GENERIC_SUBMIT_FLUSH_JOB_AES_CMAC_AVX FLUSH
+        FUNC_RESTORE
+        ret
 
 mksection stack-noexec
