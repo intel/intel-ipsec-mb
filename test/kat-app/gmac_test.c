@@ -231,53 +231,7 @@ gmac_test_vector(IMB_MGR *mb_mgr, const struct mac_test *vector, const uint64_t 
 }
 
 /**
- * @brief Submits a copy of a job through the job or burst API
- *
- * @param [in]  mb_mgr pointer to multi-buffer manager
- * @param [in]  tmpl   job to copy
- * @param [in]  burst  use IMB_SUBMIT_BURST() if set, IMB_SUBMIT_JOB() otherwise
- * @param [out] err    errno of the call that processed the job
- *
- * @return completed job or NULL
- */
-static IMB_JOB *
-gmac_submit_one_job(IMB_MGR *mb_mgr, const IMB_JOB *tmpl, const int burst, int *err)
-{
-        IMB_JOB *job = NULL;
-
-        while (IMB_FLUSH_JOB(mb_mgr) != NULL)
-                ;
-        if (burst) {
-                IMB_JOB *jobs[1];
-
-                if (IMB_GET_NEXT_BURST(mb_mgr, 1, jobs) != 1)
-                        return NULL;
-                *jobs[0] = *tmpl;
-                imb_set_session(mb_mgr, jobs[0]);
-                if (IMB_SUBMIT_BURST(mb_mgr, 1, jobs) == 1) {
-                        *err = imb_get_errno(mb_mgr);
-                        return jobs[0];
-                }
-                *err = imb_get_errno(mb_mgr);
-                if (IMB_FLUSH_BURST(mb_mgr, 1, jobs) == 1)
-                        job = jobs[0];
-        } else {
-                job = IMB_GET_NEXT_JOB(mb_mgr);
-                *job = *tmpl;
-                job = IMB_SUBMIT_JOB(mb_mgr);
-                *err = imb_get_errno(mb_mgr);
-                if (job == NULL)
-                        job = IMB_FLUSH_JOB(mb_mgr);
-        }
-        return job;
-}
-
-/**
- * @brief Tests AES-GMAC tag verification chained with AES-CTR
- *
- * A reference job without verification provides the tag and cipher output.
- * On mismatch the cipher output must be cleared with IMB_ORDER_CIPHER_HASH
- * and the cipher must not run with IMB_ORDER_HASH_CIPHER.
+ * @brief Tests AES-GMAC-128 tag verification chained with AES-CTR
  *
  * @param [in]     mb_mgr pointer to multi-buffer manager
  * @param [in,out] ts     test suite context
@@ -285,86 +239,23 @@ gmac_submit_one_job(IMB_MGR *mb_mgr, const IMB_JOB *tmpl, const int burst, int *
 static void
 gmac_verify_chain_test(IMB_MGR *mb_mgr, struct test_suite_context *ts)
 {
-        DECLARE_ALIGNED(uint32_t enc_keys[15 * 4], 16);
-        DECLARE_ALIGNED(uint32_t dec_keys[15 * 4], 16);
         struct gcm_key_data gmac_key;
-        uint8_t key[IMB_KEY_128_BYTES], gmac_iv[12], ctr_iv[16];
-        uint8_t msg[64], buf[sizeof(msg)], init[sizeof(msg)];
-        uint8_t ref_out[sizeof(msg)], ref_tag[16], tag[16];
+        uint8_t key[IMB_KEY_128_BYTES];
+        uint8_t gmac_iv[12];
+        IMB_JOB tmpl;
 
         for (size_t i = 0; i < sizeof(key); i++)
                 key[i] = (uint8_t) (i + 1);
         memset(gmac_iv, 0x3c, sizeof(gmac_iv));
-        memset(ctr_iv, 0x5a, sizeof(ctr_iv));
-        for (size_t i = 0; i < sizeof(msg); i++)
-                msg[i] = (uint8_t) (i * 7);
-        IMB_AES_KEYEXP_128(mb_mgr, key, enc_keys, dec_keys);
         IMB_AES128_GCM_PRE(mb_mgr, key, &gmac_key);
 
-        for (int burst = 0; burst <= 1; burst++)
-                for (IMB_CHAIN_ORDER order = IMB_ORDER_CIPHER_HASH; order <= IMB_ORDER_HASH_CIPHER;
-                     order++)
-                        for (int in_place = 0; in_place <= 1; in_place++) {
-                                IMB_JOB tmpl, *job;
-                                int err = 0, pass = 1;
-
-                                memset(&tmpl, 0, sizeof(tmpl));
-                                tmpl.cipher_mode = IMB_CIPHER_CNTR;
-                                tmpl.cipher_direction = IMB_DIR_ENCRYPT;
-                                tmpl.chain_order = order;
-                                tmpl.enc_keys = enc_keys;
-                                tmpl.dec_keys = dec_keys;
-                                tmpl.key_len_in_bytes = IMB_KEY_128_BYTES;
-                                tmpl.iv = ctr_iv;
-                                tmpl.iv_len_in_bytes = sizeof(ctr_iv);
-                                tmpl.src = in_place ? buf : msg;
-                                tmpl.dst = buf;
-                                tmpl.msg_len_to_cipher_in_bytes = sizeof(msg);
-                                tmpl.msg_len_to_hash_in_bytes = sizeof(msg);
-                                tmpl.hash_alg = IMB_AUTH_AES_GMAC_128;
-                                tmpl.u.GMAC._key = &gmac_key;
-                                tmpl.u.GMAC._iv = gmac_iv;
-                                tmpl.u.GMAC.iv_len_in_bytes = sizeof(gmac_iv);
-                                tmpl.auth_tag_output = tag;
-                                tmpl.auth_tag_output_len_in_bytes = sizeof(tag);
-
-                                if (in_place)
-                                        memcpy(init, msg, sizeof(init));
-                                else
-                                        memset(init, 0xa5, sizeof(init));
-
-                                memcpy(buf, init, sizeof(buf));
-                                job = gmac_submit_one_job(mb_mgr, &tmpl, burst, &err);
-                                if (job == NULL || job->status != IMB_STATUS_COMPLETED) {
-                                        test_suite_update(ts, 0, 1);
-                                        continue;
-                                }
-                                memcpy(ref_tag, tag, sizeof(ref_tag));
-                                memcpy(ref_out, buf, sizeof(ref_out));
-
-                                for (enum test_verify_mode v = TEST_VERIFY_PASS;
-                                     v <= TEST_VERIFY_FAIL_LAST && pass; v++) {
-                                        IMB_JOB vjob = tmpl;
-
-                                        memcpy(buf, init, sizeof(buf));
-                                        test_verify_job_setup(&vjob, ref_tag, sizeof(ref_tag), v);
-                                        job = gmac_submit_one_job(mb_mgr, &vjob, burst, &err);
-                                        if (job == NULL ||
-                                            test_verify_job_check(job, ref_tag, sizeof(ref_tag), v,
-                                                                  order == IMB_ORDER_CIPHER_HASH,
-                                                                  err) < 0)
-                                                pass = 0;
-                                        else if (v == TEST_VERIFY_PASS)
-                                                pass = memcmp(buf, ref_out, sizeof(buf)) == 0;
-                                        else if (order == IMB_ORDER_HASH_CIPHER)
-                                                pass = memcmp(buf, init, sizeof(buf)) == 0;
-                                }
-                                if (!pass)
-                                        printf("GMAC verify chain test: burst %d, order %d, "
-                                               "in-place %d\n",
-                                               burst, (int) order, in_place);
-                                test_suite_update(ts, pass, !pass);
-                        }
+        memset(&tmpl, 0, sizeof(tmpl));
+        tmpl.hash_alg = IMB_AUTH_AES_GMAC_128;
+        tmpl.u.GMAC._key = &gmac_key;
+        tmpl.u.GMAC._iv = gmac_iv;
+        tmpl.u.GMAC.iv_len_in_bytes = sizeof(gmac_iv);
+        tmpl.auth_tag_output_len_in_bytes = 16;
+        kat_hash_verify_chain_test(mb_mgr, &tmpl, "GMAC", ts);
 }
 
 int

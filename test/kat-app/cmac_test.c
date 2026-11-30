@@ -251,21 +251,34 @@ test_cmac(struct IMB_MGR *mb_mgr, const struct mac_test *vec, const struct cmac_
           const int num_jobs, const enum cmac_type type)
 {
         struct cmac_job_prepare_ctx prepare_ctx = { subKeys, type };
-        const struct kat_hash_job_ops ops = {
-                .prepare = cmac_job_prepare,
-                .cleanup = cmac_job_cleanup,
-                .ctx = &prepare_ctx,
-                .hash_alg = type == CMAC_128 ? IMB_AUTH_AES_CMAC : IMB_AUTH_AES_CMAC_256,
-        };
-        int i;
 
-        if (kat_hash_test_submit_flush(mb_mgr, &vec, 1, num_jobs, &ops))
-                return -1;
+        /*
+         * library tag verification is run with job and burst API,
+         * with a mismatch in the first, middle and last tag byte
+         */
+        for (enum test_verify_mode v = TEST_VERIFY_NONE; v <= TEST_VERIFY_FAIL_LAST; v++) {
+                const struct kat_hash_job_ops ops = {
+                        .prepare = cmac_job_prepare,
+                        .cleanup = cmac_job_cleanup,
+                        .ctx = &prepare_ctx,
+                        .hash_alg = type == CMAC_128 ? IMB_AUTH_AES_CMAC : IMB_AUTH_AES_CMAC_256,
+                        .verify = v,
+                };
 
-        /* Keep the per-job submit/flush coverage by running 1-job batches. */
-        for (i = 0; i < num_jobs; i++) {
-                if (kat_hash_test_submit_flush(mb_mgr, &vec, 1, 1, &ops))
+                if (kat_hash_test_submit_flush(mb_mgr, &vec, 1, num_jobs, &ops))
                         return -1;
+
+                if (v != TEST_VERIFY_NONE) {
+                        if (kat_hash_test_burst(mb_mgr, &vec, 1, num_jobs, &ops))
+                                return -1;
+                        continue;
+                }
+
+                /* Keep the per-job submit/flush coverage by running 1-job batches. */
+                for (int i = 0; i < num_jobs; i++) {
+                        if (kat_hash_test_submit_flush(mb_mgr, &vec, 1, 1, &ops))
+                                return -1;
+                }
         }
 
         return 0;
@@ -286,6 +299,55 @@ test_cmac_hash_burst(struct IMB_MGR *mb_mgr, const struct mac_test *vec,
         };
 
         return kat_hash_test_hash_burst(mb_mgr, &vec, 1, num_jobs, &ops);
+}
+
+/**
+ * @brief Tests AES-CMAC verification on a batch of jobs with all vectors,
+ *        alternating matching and mismatching tags
+ *
+ * Messages of different lengths complete in different calls,
+ * so verification results must stay with their own job.
+ *
+ * @param [in]     mb_mgr   pointer to multi-buffer manager
+ * @param [in]     vectors  test vectors, all with the same key
+ * @param [in]     subKeys  expected subkeys of the key
+ * @param [in]     num_jobs number of jobs in the batch
+ * @param [in]     type     AES-CMAC key size
+ * @param [in,out] ctx      test suite context
+ */
+static void
+test_cmac_mixed_verify(struct IMB_MGR *mb_mgr, const struct mac_test *vectors,
+                       const struct cmac_subkeys *subKeys, const int num_jobs,
+                       const enum cmac_type type, struct test_suite_context *ctx)
+{
+        struct cmac_job_prepare_ctx prepare_ctx = { subKeys, type };
+        const struct kat_hash_job_ops ops = {
+                .prepare = cmac_job_prepare,
+                .cleanup = cmac_job_cleanup,
+                .ctx = &prepare_ctx,
+                .hash_alg = type == CMAC_128 ? IMB_AUTH_AES_CMAC : IMB_AUTH_AES_CMAC_256,
+                .verify = TEST_VERIFY_MIXED,
+        };
+        const struct mac_test **vec_tab;
+        uint32_t num_vecs = 0;
+
+        while (vectors[num_vecs].msg != NULL)
+                num_vecs++;
+        vec_tab = malloc(num_vecs * sizeof(*vec_tab));
+        if (vec_tab == NULL) {
+                test_suite_update(ctx, 0, 1);
+                return;
+        }
+        for (uint32_t i = 0; i < num_vecs; i++)
+                vec_tab[i] = &vectors[i];
+
+        if (kat_hash_test_submit_flush(mb_mgr, vec_tab, num_vecs, num_jobs, &ops) ||
+            kat_hash_test_burst(mb_mgr, vec_tab, num_vecs, num_jobs, &ops)) {
+                printf("mixed verify error, N jobs = %d\n", num_jobs);
+                test_suite_update(ctx, 0, 1);
+        } else
+                test_suite_update(ctx, 1, 0);
+        free(vec_tab);
 }
 
 static void
@@ -319,6 +381,7 @@ test_cmac_std_vectors(struct IMB_MGR *mb_mgr, struct test_suite_context *ctx, co
                 } else
                         test_suite_update(ctx, 1, 0);
         }
+        test_cmac_mixed_verify(mb_mgr, cmac_128_vectors, cmac_128_subkeys, num_jobs, CMAC_128, ctx);
         if (!quiet_mode)
                 printf("\n");
 }
@@ -354,8 +417,47 @@ test_cmac_256_std_vectors(struct IMB_MGR *mb_mgr, struct test_suite_context *ctx
                 } else
                         test_suite_update(ctx, 1, 0);
         }
+        test_cmac_mixed_verify(mb_mgr, cmac_256_vectors, cmac_256_subkeys, num_jobs, CMAC_256, ctx);
         if (!quiet_mode)
                 printf("\n");
+}
+
+/**
+ * @brief Tests AES-CMAC tag verification chained with AES-CTR
+ *
+ * @param [in]     mb_mgr  pointer to multi-buffer manager
+ * @param [in]     type    AES-CMAC key size
+ * @param [in]     tag_len tag length in bytes
+ * @param [in,out] ts      test suite context
+ */
+static void
+cmac_verify_chain_test(struct IMB_MGR *mb_mgr, const enum cmac_type type, const size_t tag_len,
+                       struct test_suite_context *ts)
+{
+        DECLARE_ALIGNED(uint32_t expkey[15 * 4], 16);
+        DECLARE_ALIGNED(uint32_t dust[15 * 4], 16);
+        DECLARE_ALIGNED(uint32_t skey1[4], 16);
+        DECLARE_ALIGNED(uint32_t skey2[4], 16);
+        uint8_t key[IMB_KEY_256_BYTES];
+        IMB_JOB tmpl;
+
+        for (size_t i = 0; i < sizeof(key); i++)
+                key[i] = (uint8_t) (i + 1);
+        if (type == CMAC_128) {
+                IMB_AES_KEYEXP_128(mb_mgr, key, expkey, dust);
+                IMB_AES_CMAC_SUBKEY_GEN_128(mb_mgr, expkey, skey1, skey2);
+        } else {
+                IMB_AES_KEYEXP_256(mb_mgr, key, expkey, dust);
+                IMB_AES_CMAC_SUBKEY_GEN_256(mb_mgr, expkey, skey1, skey2);
+        }
+
+        memset(&tmpl, 0, sizeof(tmpl));
+        tmpl.hash_alg = (type == CMAC_128) ? IMB_AUTH_AES_CMAC : IMB_AUTH_AES_CMAC_256;
+        tmpl.u.CMAC._key_expanded = expkey;
+        tmpl.u.CMAC._skey1 = skey1;
+        tmpl.u.CMAC._skey2 = skey2;
+        tmpl.auth_tag_output_len_in_bytes = tag_len;
+        kat_hash_verify_chain_test(mb_mgr, &tmpl, (type == CMAC_128) ? "CMAC" : "CMAC-256", ts);
 }
 
 int
@@ -375,6 +477,7 @@ cmac_test(struct IMB_MGR *mb_mgr)
                 test_cmac_std_vectors(mb_mgr, &ctx, i);
         /* exercise max-burst path */
         test_cmac_std_vectors(mb_mgr, &ctx, IMB_MAX_BURST_SIZE);
+        cmac_verify_chain_test(mb_mgr, CMAC_128, 12, &ctx);
         errors += test_suite_end(&ctx);
 
         /* CMAC 256 with standard vectors */
@@ -383,6 +486,7 @@ cmac_test(struct IMB_MGR *mb_mgr)
                 test_cmac_256_std_vectors(mb_mgr, &ctx, i);
         /* exercise max-burst path */
         test_cmac_256_std_vectors(mb_mgr, &ctx, IMB_MAX_BURST_SIZE);
+        cmac_verify_chain_test(mb_mgr, CMAC_256, 16, &ctx);
         errors += test_suite_end(&ctx);
 
         free_cmac_vectors(ctx_128, ctx_256);

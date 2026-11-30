@@ -200,6 +200,7 @@ enum test_verify_mode {
         TEST_VERIFY_FAIL_FIRST, /**< expected tag corrupted in the first byte */
         TEST_VERIFY_FAIL_MID,   /**< expected tag corrupted in the middle byte */
         TEST_VERIFY_FAIL_LAST,  /**< expected tag corrupted in the last byte */
+        TEST_VERIFY_MIXED,      /**< PASS for even and FAIL_LAST for odd job index */
 };
 
 /**
@@ -266,7 +267,8 @@ test_verify_job_setup(struct IMB_JOB *job, const void *exp_tag, const size_t tag
  * @param tag_len   tag length in bytes
  * @param mode      verification test mode (not TEST_VERIFY_NONE)
  * @param dst_clear dst must be cleared on verification failure
- * @param err       errno read right after the call that returned the job
+ * @param err       errno of the call that completed the job; for jobs returned
+ *                  later (multi-buffer managers) the last non-zero errno seen
  *
  * @return 0 on success or -1 on failure.
  */
@@ -286,7 +288,6 @@ test_verify_job_check(const struct IMB_JOB *job, const void *exp_tag, const size
                 return memcmp(tag, exp_tag, tag_len) != 0 ? -1 : 0;
         }
 
-        /* synchronous verify jobs are returned by the call that detected the mismatch */
         if (job->status != IMB_STATUS_ERROR || err != IMB_ERR_JOB_AUTH_VERIFY_FAILED)
                 return -1;
         /* the corrupted expected tag must not be overwritten */

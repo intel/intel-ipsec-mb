@@ -76,4 +76,22 @@ kat_hash_test_hash_burst(struct IMB_MGR *mb_mgr, const struct mac_test *const *v
                          const uint32_t vec_tab_num, const uint32_t num_jobs,
                          const struct kat_hash_job_ops *ops);
 
+/**
+ * @brief Tests library tag verification of a hash chained with AES-CTR
+ *
+ * A reference job without verification provides the tag and cipher output.
+ * On mismatch the cipher output must be cleared with IMB_ORDER_CIPHER_HASH
+ * and the cipher must not run with IMB_ORDER_HASH_CIPHER.
+ * Runs through the job and burst APIs, in-place and out-of-place.
+ *
+ * @param [in]     mb_mgr    pointer to multi-buffer manager
+ * @param [in]     hash_tmpl job with the hash algorithm (without verification),
+ *                           its key fields and auth_tag_output_len_in_bytes set
+ * @param [in]     name      algorithm name printed on failure
+ * @param [in,out] ts        test suite context
+ */
+void
+kat_hash_verify_chain_test(struct IMB_MGR *mb_mgr, const struct IMB_JOB *hash_tmpl,
+                           const char *name, struct test_suite_context *ts);
+
 #endif /* KAT_COMMON_HASH_H */
