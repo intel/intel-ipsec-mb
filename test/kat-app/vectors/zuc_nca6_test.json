@@ -4,7 +4,7 @@
         "ZUC-NCA6 test vectors from 3GPP TS 33.501"
     ],
     "notes": {},
-    "numberOfTests": 20,
+    "numberOfTests": 23,
     "schema": "aead_test_schema_v1.json",
     "testGroups": [
         {
@@ -341,6 +341,51 @@
                     "msg": "10924ccfc912d3536ac8cf8f90036f6bc8165ed05a68054bfde97c368f404ff79ca1b5a64cd7d85179a00193453f5c07dfeea8179a0c511e9e8584cd64767aaf917bc08378a81b13",
                     "ct": "d722f8b8451cb651d3508a838c613ae8b6724b0b1bd4eed8ed7025a30a55bfad9a06212b2388903e41bb5cefa14ff5acb4803f9c0d44245ce686567a96be951d6b4c98edd3d51f54",
                     "tag": "44127d6f339c62d56ca801",
+                    "result": "valid",
+                    "flags": []
+                }
+            ]
+        },
+        {
+            "type": "AeadTest",
+            "source": "3GPP TS 35.246 reference code",
+            "keySize": 256,
+            "ivSize": 128,
+            "tagSize": 32,
+            "tests": [
+                {
+                    "tcId": 21,
+                    "comment": "Multi-block message with a 16-byte final block",
+                    "key": "0000000000000000000000000000000000000000000000000000000000000000",
+                    "iv": "24000000000000000000000000000000",
+                    "aad": "",
+                    "msg": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f",
+                    "ct": "182f98f33a03dd1dea179ea252ff843ca9aa71415d9c5f5062c96498ca1da76493f14ac05cd3da2671ec15c337fd1051ea351214b2cb5eed35b960093bf589e5ca2e383fde39824f1cf35a6d477aacffce41866e6fed3023a89d3beb0906053554d8f0c488b41bf3fa4e1caeb254beafa9da59061ac9c1a8ddf40f7bb2c88fae59d17d9d2ff4963d02bfe1f07c2140b0",
+                    "tag": "0350fc92",
+                    "result": "valid",
+                    "flags": []
+                },
+                {
+                    "tcId": 22,
+                    "comment": "Multi-block message with a 17-byte final block",
+                    "key": "0000000000000000000000000000000000000000000000000000000000000000",
+                    "iv": "24000000000000000000000000000000",
+                    "aad": "",
+                    "msg": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f90",
+                    "ct": "182f98f33a03dd1dea179ea252ff843ca9aa71415d9c5f5062c96498ca1da76493f14ac05cd3da2671ec15c337fd1051ea351214b2cb5eed35b960093bf589e5ca2e383fde39824f1cf35a6d477aacffce41866e6fed3023a89d3beb0906053554d8f0c488b41bf3fa4e1caeb254beafa9da59061ac9c1a8ddf40f7bb2c88fae59d17d9d2ff4963d02bfe1f07c2140b065",
+                    "tag": "d1cda42a",
+                    "result": "valid",
+                    "flags": []
+                },
+                {
+                    "tcId": 23,
+                    "comment": "Message ending at a 64-byte block boundary",
+                    "key": "00112233445566778899aabbccddeeff102132435465768798a9bacbdcedfe0f",
+                    "iv": "f0e0d0c0b0a090807060504030201000",
+                    "aad": "",
+                    "msg": "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0dfdedddcdbdad9d8d7d6d5d4d3d2d1d0cfcecdcccbcac9c8c7c6c5c4c3c2c1c0",
+                    "ct": "48d499a5241b754a9b9fe2ab432b7403814e5b6e9b8cfe8e12b826191a6934ec3fcc2a7b1ce03176ae9d7b3dd457594fc6a6ccf556b32f6858b9317ce5ff727a",
+                    "tag": "4b7967ee",
                     "result": "valid",
                     "flags": []
                 }
