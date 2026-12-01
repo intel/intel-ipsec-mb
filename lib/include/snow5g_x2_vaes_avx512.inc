@@ -53,6 +53,12 @@ mksection .text
 %define arg3    r8
 %endif
 
+;; Lane selection for 2-lane (lane pair) macros: which lanes access memory
+%define SNOW5G_LANE0_ONLY      0
+%define SNOW5G_LANE1_ONLY      1
+%define SNOW5G_BOTH_LANES      2
+%define SNOW5G_NO_LANES        3
+
 struc STACK
 _gpr_save:      resq    8
 %ifndef LINUX
@@ -347,7 +353,8 @@ endstruc
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Optimized enc/dec for 2-lane (uses pre-loaded pointers and masks)
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-%macro SNOW5G_ENC_DEC_LANE_PAIR_X2 21
+
+%macro SNOW5G_ENC_DEC_LANE_PAIR_X2 22
 %define %%FSM_R1               %1  ;; [in/out] FSM R1 register
 %define %%FSM_R2               %2  ;; [in/out] FSM R2 register
 %define %%FSM_R3               %3  ;; [in/out] FSM R3 register
@@ -369,6 +376,7 @@ endstruc
 %define %%CONST_ALPHA          %19 ;; [in] ymm with alpha polynomial constant
 %define %%CONST_BETA           %20 ;; [in] ymm with beta polynomial constant
 %define %%CONST_ZERO           %21 ;; [in] ymm with zero (AES round key)
+%define %%MEM_LANES            %22 ;; [in] lane selector: SNOW5G_BOTH_LANES, _LANE0_ONLY, _LANE1_ONLY or _NO_LANES
 
         vpaddw          %%KEYSTREAM_SAVE_REG, %%LFSR_B_HDQ, %%FSM_R1
         vpxorq          %%KEYSTREAM_SAVE_REG, %%FSM_R2, %%KEYSTREAM_SAVE_REG
@@ -385,14 +393,18 @@ endstruc
         vpternlogq      %%LFSR_B_NEW, %%LFSR_A_NEW, %%LFSR_B_LDQ, 0x96
         vpshufb         %%FSM_R1, %%TEMP1, %%CONST_SIGMA
 
-        ;; Enc/dec output
+        ;; Enc/dec output: no memory access is issued for a lane in init/idle mode
+%if %%MEM_LANES == SNOW5G_BOTH_LANES || %%MEM_LANES == SNOW5G_LANE0_ONLY
         vmovdqu8        XWORD(%%LFSR_A_NEW){k2}{z}, [%%SRC_PTR0 + %%OFFSET]
         vpxorq          XWORD(%%TEMP1), XWORD(%%KEYSTREAM_SAVE_REG), XWORD(%%LFSR_A_NEW)
         vmovdqu8        [%%DST_PTR0 + %%OFFSET]{k2}, XWORD(%%TEMP1)
+%endif
+%if %%MEM_LANES == SNOW5G_BOTH_LANES || %%MEM_LANES == SNOW5G_LANE1_ONLY
         vextracti32x4   XWORD(%%TEMP2), %%KEYSTREAM_SAVE_REG, 1
         vmovdqu8        XWORD(%%LFSR_A_NEW){k3}{z}, [%%SRC_PTR1 + %%OFFSET]
         vpxorq          XWORD(%%TEMP2), XWORD(%%TEMP2), XWORD(%%LFSR_A_NEW)
         vmovdqu8        [%%DST_PTR1 + %%OFFSET]{k3}, XWORD(%%TEMP2)
+%endif
 
         ;; LFSR B update
         vpaddw          %%TEMP1, %%LFSR_B_LDQ, %%LFSR_B_LDQ
@@ -457,18 +469,55 @@ endstruc
 
         mov             %%TGP0, [%%SRC_PTRS + 0]
         mov             %%TGP1, [%%SRC_PTRS + 8]
+        ;; A lane in init/idle mode (zero k2/k3) must not access memory at all:
+        ;; even masked-out loads/stores walking with the shared offset stall on
+        ;; each other. Select a loop that issues memory operations only for the
+        ;; working lanes.
+        ;; Loop variants in emission order: both lanes (fall through), lane 1 only
+        ;; (reached via _lane0_off, falls through from it), lane 0 only, no lanes.
+        ktestw          k2, k2
+        jz              %%_lane0_off
+        ktestw          k3, k3
+        jz              %%_loop_lane0
+%assign %%IDX 0
+%rep 4
+%if %%IDX == 0
+%assign %%ML SNOW5G_BOTH_LANES
+%elif %%IDX == 1
+%assign %%ML SNOW5G_LANE1_ONLY
+align_label
+%%_lane0_off:
+        ktestw          k3, k3
+        jz              %%_loop_none
+%elif %%IDX == 2
+%assign %%ML SNOW5G_LANE0_ONLY
+%else
+%assign %%ML SNOW5G_NO_LANES
+%endif
+        ;; jump targets of the lane 0 only / no lanes loops are the aligned loop heads
 align_loop
-%%next_keyword_x2:
+%if %%IDX == 2
+%%_loop_lane0:
+%elif %%IDX == 3
+%%_loop_none:
+%endif
+%%next_keyword_x2_ %+ %%IDX:
         SNOW5G_ENC_DEC_LANE_PAIR_X2 %%FSM_R1, %%FSM_R2, %%FSM_R3, \
                 %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, \
                 %%LFSR_A_NEW_SCR, %%LFSR_B_NEW_SCR, %%KEYSTREAM_SCR, %%TEMP1_SCR, %%TEMP2_SCR, \
                 %%TGP0, %%TGP1, r12, r13, %%OFFSET, \
-                %%CONST_SIGMA_REG, %%CONST_ALPHA_REG, %%CONST_BETA_REG, %%CONST_ZERO_REG
+                %%CONST_SIGMA_REG, %%CONST_ALPHA_REG, %%CONST_BETA_REG, %%CONST_ZERO_REG, %%ML
 
-        ;; lanes with zero k2/k3 do no memory access, so one shared offset is safe
         add             %%OFFSET, 16
         dec             %%COUNT
-        jnz             %%next_keyword_x2
+        jnz             %%next_keyword_x2_ %+ %%IDX
+%if %%IDX < 3
+        jmp             %%_loops_done
+%endif
+%assign %%IDX (%%IDX + 1)
+%endrep
+align_label
+%%_loops_done:
 
         LFSR_FSM_STATE_X2 %%STATE_PTR, STORE, %%FSM_R1, %%FSM_R2, %%FSM_R3, \
                 %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ
