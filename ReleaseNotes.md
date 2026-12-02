@@ -39,6 +39,7 @@ Library
 - Optimized ML-KEM AVX2 inverse NTT with fixed permutes in the first level.
 - Optimized ML-KEM AVX2 forward NTT with a 16-bit Barrett reduction.
 - Optimized ML-KEM AVX2 inverse NTT with lazy reduction.
+- Added JOB API tag verification for AES-GCM, AES-GMAC, AES-CMAC and AES-CCM.
 
 Fixes
 - Fixes MinGW builds when not using CMake "MinGW Makefiles" generator (issue #185).

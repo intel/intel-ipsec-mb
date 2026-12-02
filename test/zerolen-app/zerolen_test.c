@@ -854,6 +854,8 @@ static const struct aead_test_vec aead_tests[] = {
           12, 16 },
         { "AES-GCM-256-DEC-VERIFY", IMB_CIPHER_GCM_VERIFY, IMB_AUTH_AES_GMAC, IMB_DIR_DECRYPT, 32,
           12, 16 },
+        { "AES-CCM-128-DEC-VERIFY", IMB_CIPHER_CCM, IMB_AUTH_AES_CCM_VERIFY, IMB_DIR_DECRYPT, 16,
+          13, 8 },
         /* CHACHA20-POLY1305 */
         { "CHACHA20-POLY-ENC", IMB_CIPHER_CHACHA20_POLY1305, IMB_AUTH_CHACHA20_POLY1305,
           IMB_DIR_ENCRYPT, 32, 12, 16 },
@@ -914,6 +916,7 @@ setup_aead_job(IMB_JOB *job, const struct aead_test_vec *tv, const uint8_t *src,
                 job->u.GCM.aad_len_in_bytes = 0;
                 break;
         case IMB_AUTH_AES_CCM:
+        case IMB_AUTH_AES_CCM_VERIFY:
                 job->u.CCM.aad = src;
                 job->u.CCM.aad_len_in_bytes = 0;
                 break;
@@ -1013,6 +1016,10 @@ test_aead_burst_zerolen(IMB_MGR *mgr, const struct aead_test_vec *tv, const stru
 {
         uint8_t iv[IV_SIZE_MAX];
         uint8_t tag[TAG_SIZE_MAX];
+
+        /* tag verification is not supported by the AEAD burst API */
+        if (is_hash_verify(tv->hash))
+                return 0;
 
         memset(iv, 0xBB, sizeof(iv));
         memset(tag, 0, sizeof(tag));

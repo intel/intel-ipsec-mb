@@ -123,6 +123,11 @@
 #define FLUSH_JOB_AES256_CCM_AUTH  flush_job_aes256_ccm_auth_avx
 #define SUBMIT_JOB_AES256_CCM_AUTH submit_job_aes256_ccm_auth_avx
 
+#define FLUSH_JOB_AES128_CCM_VERIFY  flush_job_aes128_ccm_verify_avx
+#define SUBMIT_JOB_AES128_CCM_VERIFY submit_job_aes128_ccm_verify_avx
+#define FLUSH_JOB_AES256_CCM_VERIFY  flush_job_aes256_ccm_verify_avx
+#define SUBMIT_JOB_AES256_CCM_VERIFY submit_job_aes256_ccm_verify_avx
+
 /* AES-CMAC */
 #define FLUSH_JOB_AES128_CMAC_AUTH  flush_job_aes128_cmac_auth_avx
 #define SUBMIT_JOB_AES128_CMAC_AUTH submit_job_aes128_cmac_auth_avx
@@ -402,6 +407,8 @@ reset_ooo_mgrs(IMB_MGR *state)
         /* Init AES-CCM auth out-of-order fields */
         ooo_mgr_ccm_reset(state->aes_ccm_ooo, 8);
         ooo_mgr_ccm_reset(state->aes256_ccm_ooo, 8);
+        ooo_mgr_ccm_reset(state->aes_ccm_verify_ooo, 8);
+        ooo_mgr_ccm_reset(state->aes256_ccm_verify_ooo, 8);
 
         /* Init AES-CMAC auth out-of-order fields */
         ooo_mgr_cmac_reset(state->aes_cmac_ooo, 8);

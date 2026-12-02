@@ -744,7 +744,8 @@ perform_safe_checks(IMB_MGR *mgr, const IMB_ARCH arch, struct safe_check_ctx *ct
 static int
 is_decrypt_only(const struct params_s *params)
 {
-        return params->cipher_mode == IMB_CIPHER_GCM_VERIFY;
+        return params->cipher_mode == IMB_CIPHER_GCM_VERIFY ||
+               params->hash_alg == IMB_AUTH_AES_CCM_VERIFY;
 }
 
 /*
@@ -1009,8 +1010,10 @@ do_test(const struct test_mgr *mgr, const struct params_s *params, struct data *
          */
         struct params_s enc_params = *params;
 
-        if (is_decrypt_only(params))
+        if (is_decrypt_only(params)) {
                 enc_params.cipher_mode = cipher_verify_base(params->cipher_mode);
+                enc_params.hash_alg = hash_verify_base(params->hash_alg);
+        }
 
         for (i = 0; i < num_jobs; i++) {
                 IMB_JOB *job = &job_tab[i];

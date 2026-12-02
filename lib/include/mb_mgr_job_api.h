@@ -2719,11 +2719,18 @@ SUBMIT_JOB_HASH_EX(IMB_MGR *state, IMB_JOB *job, const IMB_HASH_ALG hash_alg)
         case IMB_AUTH_MD5:
                 return SUBMIT_JOB_HMAC_MD5(hmac_md5_ooo, job);
         case IMB_AUTH_AES_CCM:
-                if (16 == job->key_len_in_bytes) {
+                if (job->key_len_in_bytes == IMB_KEY_128_BYTES) {
                         return SUBMIT_JOB_AES128_CCM_AUTH(aes_ccm_ooo, job);
                 } else { /* assume 32 */
                         return SUBMIT_JOB_AES256_CCM_AUTH(aes256_ccm_ooo, job);
                 }
+        case IMB_AUTH_AES_CCM_VERIFY:
+                if (job->key_len_in_bytes == IMB_KEY_128_BYTES)
+                        return imb_job_verify_ooo_complete(
+                                state,
+                                SUBMIT_JOB_AES128_CCM_VERIFY(state->aes_ccm_verify_ooo, job));
+                return imb_job_verify_ooo_complete(
+                        state, SUBMIT_JOB_AES256_CCM_VERIFY(state->aes256_ccm_verify_ooo, job));
         case IMB_AUTH_AES_CMAC:
                 return SUBMIT_JOB_AES128_CMAC_AUTH(aes_cmac_ooo, job);
         case IMB_AUTH_AES_CMAC_256:
@@ -2954,11 +2961,17 @@ FLUSH_JOB_HASH_EX(IMB_MGR *state, IMB_JOB *job, const IMB_HASH_ALG hash_alg)
         case IMB_AUTH_MD5:
                 return FLUSH_JOB_HMAC_MD5(hmac_md5_ooo);
         case IMB_AUTH_AES_CCM:
-                if (16 == job->key_len_in_bytes) {
+                if (job->key_len_in_bytes == IMB_KEY_128_BYTES) {
                         return FLUSH_JOB_AES128_CCM_AUTH(aes_ccm_ooo);
                 } else { /* assume 32 */
                         return FLUSH_JOB_AES256_CCM_AUTH(aes256_ccm_ooo);
                 }
+        case IMB_AUTH_AES_CCM_VERIFY:
+                if (job->key_len_in_bytes == IMB_KEY_128_BYTES)
+                        return imb_job_verify_ooo_complete(
+                                state, FLUSH_JOB_AES128_CCM_VERIFY(state->aes_ccm_verify_ooo));
+                return imb_job_verify_ooo_complete(
+                        state, FLUSH_JOB_AES256_CCM_VERIFY(state->aes256_ccm_verify_ooo));
         case IMB_AUTH_AES_CMAC:
                 return FLUSH_JOB_AES128_CMAC_AUTH(aes_cmac_ooo);
         case IMB_AUTH_AES_CMAC_256:
@@ -3393,6 +3406,12 @@ submit_hash_aes_cmac_256_verify(IMB_MGR *state, IMB_JOB *job)
         return SUBMIT_JOB_HASH_EX(state, job, IMB_AUTH_AES_CMAC_256_VERIFY);
 }
 
+static IMB_JOB *
+submit_hash_aes_ccm_verify(IMB_MGR *state, IMB_JOB *job)
+{
+        return SUBMIT_JOB_HASH_EX(state, job, IMB_AUTH_AES_CCM_VERIFY);
+}
+
 static const submit_flush_fn_t tab_submit_hash[] = {
         /* [0] invalid entry */
         NULL,
@@ -3528,6 +3547,8 @@ static const submit_flush_fn_t tab_submit_hash[] = {
         submit_hash_aes_cmac_verify,
         /* [66] AES-CMAC-256 VERIFY */
         submit_hash_aes_cmac_256_verify,
+        /* [67] AES-CCM VERIFY */
+        submit_hash_aes_ccm_verify,
 };
 
 /* ========================================================================= */
@@ -3913,6 +3934,12 @@ flush_hash_aes_cmac_256_verify(IMB_MGR *state, IMB_JOB *job)
         return FLUSH_JOB_HASH_EX(state, job, IMB_AUTH_AES_CMAC_256_VERIFY);
 }
 
+static IMB_JOB *
+flush_hash_aes_ccm_verify(IMB_MGR *state, IMB_JOB *job)
+{
+        return FLUSH_JOB_HASH_EX(state, job, IMB_AUTH_AES_CCM_VERIFY);
+}
+
 static const submit_flush_fn_t tab_flush_hash[] = {
         /* [0] invalid entry */
         NULL,
@@ -4048,6 +4075,8 @@ static const submit_flush_fn_t tab_flush_hash[] = {
         flush_hash_aes_cmac_verify,
         /* [66] AES-CMAC-256 VERIFY */
         flush_hash_aes_cmac_256_verify,
+        /* [67] AES-CCM VERIFY */
+        flush_hash_aes_ccm_verify,
 };
 
 __forceinline IMB_JOB *

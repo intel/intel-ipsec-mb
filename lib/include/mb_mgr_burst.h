@@ -47,6 +47,13 @@ submit_aes_ccm_burst(IMB_MGR *state, IMB_JOB *jobs, const uint32_t n_jobs,
                 for (i = 0; i < n_jobs; i++) {
                         IMB_JOB *job = &jobs[i];
 
+                        /* tag verification is not supported by the AEAD burst API */
+                        if (job->hash_alg == IMB_AUTH_AES_CCM_VERIFY) {
+                                imb_set_errno(state, IMB_ERR_HASH_ALGO);
+                                job->status = IMB_STATUS_INVALID_ARGS;
+                                return 0;
+                        }
+
                         /* validate job */
                         if (is_job_invalid(state, job, IMB_CIPHER_CCM, IMB_AUTH_AES_CCM, dir,
                                            key_size)) {

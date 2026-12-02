@@ -121,7 +121,7 @@ is_job_invalid_light(IMB_MGR *state, const IMB_CIPHER_MODE cipher_mode, const IM
                         imb_set_errno(state, IMB_ERR_JOB_KEY_LEN);
                         return 1;
                 }
-                if (hash_alg != IMB_AUTH_AES_CCM) {
+                if (hash_alg != IMB_AUTH_AES_CCM && hash_alg != IMB_AUTH_AES_CCM_VERIFY) {
                         imb_set_errno(state, IMB_ERR_HASH_ALGO);
                         return 1;
                 }
@@ -295,6 +295,12 @@ is_job_invalid_light(IMB_MGR *state, const IMB_CIPHER_MODE cipher_mode, const IM
                         return 1;
                 }
                 break;
+        case IMB_AUTH_AES_CCM_VERIFY:
+                if (cipher_direction != IMB_DIR_DECRYPT) {
+                        imb_set_errno(state, IMB_ERR_JOB_CIPH_DIR);
+                        return 1;
+                }
+                /* Fall-through */
         case IMB_AUTH_AES_CCM:
                 if (cipher_mode != IMB_CIPHER_CCM) {
                         imb_set_errno(state, IMB_ERR_CIPH_MODE);
@@ -1032,7 +1038,7 @@ is_job_invalid(IMB_MGR *state, const IMB_JOB *job, const IMB_CIPHER_MODE cipher_
                         imb_set_errno(state, IMB_ERR_JOB_IV_LEN);
                         return 1;
                 }
-                if (hash_alg != IMB_AUTH_AES_CCM) {
+                if (hash_alg != IMB_AUTH_AES_CCM && hash_alg != IMB_AUTH_AES_CCM_VERIFY) {
                         imb_set_errno(state, IMB_ERR_HASH_ALGO);
                         return 1;
                 }
@@ -1830,6 +1836,17 @@ is_job_invalid(IMB_MGR *state, const IMB_JOB *job, const IMB_CIPHER_MODE cipher_
                         return 1;
                 }
                 break;
+        case IMB_AUTH_AES_CCM_VERIFY:
+                if (cipher_direction != IMB_DIR_DECRYPT) {
+                        imb_set_errno(state, IMB_ERR_JOB_CIPH_DIR);
+                        return 1;
+                }
+                /* the tag must be verified over the decrypted message */
+                if (job->chain_order != IMB_ORDER_CIPHER_HASH) {
+                        imb_set_errno(state, IMB_ERR_JOB_CHAIN_ORDER);
+                        return 1;
+                }
+                /* Fall-through */
         case IMB_AUTH_AES_CCM:
                 if (job->msg_len_to_hash_in_bytes != 0 && job->src == NULL) {
                         imb_set_errno(state, IMB_ERR_JOB_NULL_SRC);

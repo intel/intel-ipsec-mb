@@ -132,28 +132,22 @@ underlying hardware may be faulty. See the *Self-Test* section in README.md for 
 
 ### Authentication Tag Verification
 
-By default, the library does not verify authentication tags on decryption.
-For all AEAD and MAC algorithms (AES-GCM, AES-CCM, ChaCha20-Poly1305, SM4-GCM,
-AES-GMAC, AES-CMAC, HMAC-*, etc.) and for the JOB, burst and direct APIs alike,
-the decrypt/verify direction only **computes** the tag and writes it to the
-`auth_tag_output` / `auth_tag` buffer supplied by the application.
-It is up to the application to compare the computed tag against the tag
-received with the message and to discard the plaintext if they differ, as
-required by [NIST Special Publication 800-38D](https://csrc.nist.gov/publications/detail/sp/800-38d/final) section 7.2.
-The comparison must be done in constant time (i.e. without a data dependent
-early exit such as in `memcmp()`), otherwise timing differences may allow an
-attacker to forge a valid tag byte by byte.
+By default, the library does not verify authentication tags. For all AEAD and
+MAC algorithms and APIs, decryption only **computes** the tag and writes it to
+`auth_tag_output`. The application must compare it against the received tag in
+constant time (no early exit, unlike `memcmp()`) and discard the plaintext on
+mismatch, as required by [NIST SP 800-38D](https://csrc.nist.gov/publications/detail/sp/800-38d/final) section 7.2.
 
-The exceptions are the following modes of the JOB API and `IMB_SUBMIT_BURST()`,
-where the library compares the computed tag in constant time against the
-expected tag supplied in `auth_tag_input`:
-- AES-GCM decryption with `IMB_CIPHER_GCM_VERIFY`
-- AES-GMAC with `IMB_AUTH_AES_GMAC_128_VERIFY`, `IMB_AUTH_AES_GMAC_192_VERIFY`
-  and `IMB_AUTH_AES_GMAC_256_VERIFY`
-- AES-CMAC with `IMB_AUTH_AES_CMAC_VERIFY` and `IMB_AUTH_AES_CMAC_256_VERIFY`
+The exceptions are the following JOB API and `IMB_SUBMIT_BURST()` modes, where
+the library compares the tag against `auth_tag_input` in constant time:
+- AES-GCM: `IMB_CIPHER_GCM_VERIFY`
+- AES-GMAC: `IMB_AUTH_AES_GMAC_128_VERIFY`, `IMB_AUTH_AES_GMAC_192_VERIFY`,
+  `IMB_AUTH_AES_GMAC_256_VERIFY`
+- AES-CMAC: `IMB_AUTH_AES_CMAC_VERIFY`, `IMB_AUTH_AES_CMAC_256_VERIFY`
+- AES-CCM: `IMB_AUTH_AES_CCM_VERIFY`
 
-On mismatch, the job status is `IMB_STATUS_ERROR` and any output already
-produced by the cipher is cleared. See `lib/intel-ipsec-mb.h` for details.
+On mismatch, the job status is `IMB_STATUS_ERROR` and the cipher output is
+cleared. See `lib/intel-ipsec-mb.h` for details.
 
 ### Galois Counter Mode (GCM) TAG Size
 

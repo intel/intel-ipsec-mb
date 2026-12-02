@@ -10,6 +10,7 @@
 %include "include/reg_sizes.inc"
 %include "include/const.inc"
 %include "include/memcpy.inc"
+%include "include/auth_tag_verify.inc"
 %include "include/cet.inc"
 %include "include/align_avx.inc"
 
@@ -18,6 +19,8 @@
 %define AES_CBC_MAC aes128_cbc_mac_x8
 %define SUBMIT_JOB_AES_CCM_AUTH submit_job_aes128_ccm_auth_avx
 %define FLUSH_JOB_AES_CCM_AUTH flush_job_aes128_ccm_auth_avx
+%define SUBMIT_JOB_AES_CCM_VERIFY submit_job_aes128_ccm_verify_avx
+%define FLUSH_JOB_AES_CCM_VERIFY flush_job_aes128_ccm_verify_avx
 
 %endif
 
@@ -232,8 +235,9 @@ endstruc
 ;;; AES CCM auth job submit & flush
 ;;; ===========================================================================
 ;;; SUBMIT_FLUSH [in] - SUBMIT, FLUSH job selection
-%macro GENERIC_SUBMIT_FLUSH_JOB_AES_CCM_AUTH_AVX 1
-%define %%SUBMIT_FLUSH %1
+%macro GENERIC_SUBMIT_FLUSH_JOB_AES_CCM_AUTH_AVX 1-2 NO_VERIFY
+%define %%SUBMIT_FLUSH %1 ;; [in] "SUBMIT" or "FLUSH" selection
+%define %%TAG_MODE     %2 ;; [in] "VERIFY" compares tag with auth_tag_input (default = NO_VERIFY)
 
         ;; Find free lane
         mov     unused_lanes, [state + _aes_ccm_unused_lanes]
@@ -403,13 +407,13 @@ align_label
 %assign I 0
 %rep 8
         cmp     qword [state + _aes_ccm_job_in_lane + I*8], 0
-        jne     APPEND(skip_,I)
+        jne     APPEND(%%_skip_,I)
         vpor    ccm_lens, [rel len_masks + 16*I]
         mov     [state + _aes_ccm_init_done + I*2], WORD(tmp)
         mov     [state + _aes_ccm_args_in + I*8], tmp2
         mov     [state + _aes_ccm_args_keys + I*8], tmp3
         vmovdqa [state + _aes_ccm_args_IV + I*16], xtmp0
-APPEND(skip_,I):
+APPEND(%%_skip_,I):
 %assign I (I+1)
 %endrep
         vmovdqa [state + _aes_ccm_lens], ccm_lens
@@ -428,9 +432,9 @@ align_loop
 %assign I 0
 %rep 8
         cmp     qword [state + _aes_ccm_job_in_lane + I*8], 0
-        jne     APPEND(skip2_,I)
+        jne     APPEND(%%_skip2_,I)
         mov     [state + _aes_ccm_args_in + I*8], tmp2
-APPEND(skip2_,I):
+APPEND(%%_skip2_,I):
 %assign I (I+1)
 %endrep
 
@@ -480,12 +484,18 @@ align_label
         ENCRYPT_SINGLE_BLOCK tmp2, init_block0
         vpxor   init_block0, [state + _aes_ccm_args_IV + tmp * 2]
 
-        ;; Copy Mlen bytes into auth_tag_output (Mlen = 4,6,8,10,12,14,16)
         mov     min_job, [state + _aes_ccm_job_in_lane + tmp]
+%ifidn %%TAG_MODE, VERIFY
+        mov     tmp3, [min_job + _auth_tag_input_len_in_bytes]
+        mov     tmp2, [min_job + _auth_tag_input]
+        AUTH_TAG_VERIFY min_job, tmp2, tmp3, init_block0, xtmp0, tmp, tmp4, AVX
+%else
+        ;; Copy Mlen bytes into auth_tag_output (Mlen = 4,6,8,10,12,14,16)
         mov     tmp3, [min_job + _auth_tag_output_len_in_bytes]
         mov     tmp2, [min_job + _auth_tag_output]
 
         simd_store_avx tmp2, init_block0, tmp3, tmp, tmp4
+%endif
 align_label
 %%_update_lanes:
         ; Update unused lanes
@@ -498,7 +508,9 @@ align_label
         mov     job_rax, min_job
 
         mov     qword [state + _aes_ccm_job_in_lane + min_idx*8], 0
+%ifnidn %%TAG_MODE, VERIFY
         or      dword [job_rax + _status], IMB_STATUS_COMPLETED_AUTH
+%endif
 
 %ifdef SAFE_DATA
         ;; Clear expanded keys
@@ -645,6 +657,29 @@ FLUSH_JOB_AES_CCM_AUTH:
         endbranch64
         FUNC_SAVE
         GENERIC_SUBMIT_FLUSH_JOB_AES_CCM_AUTH_AVX FLUSH
+        FUNC_RESTORE
+        ret
+
+; IMB_JOB * submit_job_aes128/256_ccm_verify_avx(MB_MGR_CCM_OOO *state, IMB_JOB *job)
+; arg 1 : state
+; arg 2 : job
+MKGLOBAL(SUBMIT_JOB_AES_CCM_VERIFY,function,internal)
+align_function
+SUBMIT_JOB_AES_CCM_VERIFY:
+        endbranch64
+        FUNC_SAVE
+        GENERIC_SUBMIT_FLUSH_JOB_AES_CCM_AUTH_AVX SUBMIT, VERIFY
+        FUNC_RESTORE
+        ret
+
+; IMB_JOB * flush_job_aes128/256_ccm_verify_avx(MB_MGR_CCM_OOO *state)
+; arg 1 : state
+MKGLOBAL(FLUSH_JOB_AES_CCM_VERIFY,function,internal)
+align_function
+FLUSH_JOB_AES_CCM_VERIFY:
+        endbranch64
+        FUNC_SAVE
+        GENERIC_SUBMIT_FLUSH_JOB_AES_CCM_AUTH_AVX FLUSH, VERIFY
         FUNC_RESTORE
         ret
 

@@ -994,6 +994,8 @@ static const struct aead_test_vec aead_tests[] = {
           12, 16, 1, 16, 1, 0, 0, 1, 1, 0, 0, 1 },
         { "AES-GCM-256-DEC-VERIFY", IMB_CIPHER_GCM_VERIFY, IMB_AUTH_AES_GMAC, IMB_DIR_DECRYPT, 32,
           12, 16, 1, 16, 1, 0, 0, 1, 1, 0, 0, 1 },
+        { "AES-CCM-128-DEC-VERIFY", IMB_CIPHER_CCM, IMB_AUTH_AES_CCM_VERIFY, IMB_DIR_DECRYPT, 16,
+          13, 8, 4, 16, 2, 0, 0, 1, 1, 0, 46, 1 },
         /* CHACHA20-POLY1305 -- fixed tag 16 only */
         { "CHACHA20-POLY-ENC", IMB_CIPHER_CHACHA20_POLY1305, IMB_AUTH_CHACHA20_POLY1305,
           IMB_DIR_ENCRYPT, 32, 12, 16, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1 },
@@ -1062,6 +1064,7 @@ setup_aead_job(IMB_JOB *job, const struct aead_test_vec *tv, const uint8_t *src,
                 job->u.GCM.aad_len_in_bytes = tv->aad_len;
                 break;
         case IMB_AUTH_AES_CCM:
+        case IMB_AUTH_AES_CCM_VERIFY:
                 job->u.CCM.aad = aad;
                 job->u.CCM.aad_len_in_bytes = tv->aad_len;
                 break;
@@ -1156,6 +1159,10 @@ test_aead_burst_oob(IMB_MGR *mgr, const struct aead_test_vec *tv, struct oob_mem
                     const enum oob_type oob, const int use_nocheck)
 {
         volatile struct test_bufs b;
+
+        /* tag verification is not supported by the AEAD burst API */
+        if (is_hash_verify(tv->hash))
+                return 0;
 
         setup_oob_bufs(&b, mem, oob, tv->msg_len, tv->iv_len, tv->tag_len, tv->aad_len, 1);
 

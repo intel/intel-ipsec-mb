@@ -231,6 +231,7 @@ fill_in_job(struct IMB_JOB *job, const IMB_CIPHER_MODE cipher_mode,
                 16, /* IMB_AUTH_AES_GMAC_256_VERIFY */
                 16, /* IMB_AUTH_AES_CMAC_VERIFY */
                 16, /* IMB_AUTH_AES_CMAC_256_VERIFY */
+                16, /* IMB_AUTH_AES_CCM_VERIFY */
         };
         static DECLARE_ALIGNED(uint8_t dust_bin[2048], 64);
         static DECLARE_ALIGNED(uint8_t key_bin[2048], 64);
@@ -452,6 +453,7 @@ fill_in_job(struct IMB_JOB *job, const IMB_CIPHER_MODE cipher_mode,
                 job->u.NCA.aad_len_in_bytes = 16;
                 break;
         case IMB_AUTH_AES_CCM:
+        case IMB_AUTH_AES_CCM_VERIFY:
                 job->u.CCM.aad = dust_bin;
                 job->u.CCM.aad_len_in_bytes = 16;
                 job->hash_start_src_offset_in_bytes = job->cipher_start_src_offset_in_bytes;
@@ -1151,7 +1153,8 @@ check_aead(IMB_HASH_ALG hash, IMB_CIPHER_MODE cipher)
 {
         if (hash == IMB_AUTH_CHACHA20_POLY1305 || hash == IMB_AUTH_CHACHA20_POLY1305_SGL ||
             hash == IMB_AUTH_DOCSIS_CRC32 || hash == IMB_AUTH_GCM_SGL ||
-            hash == IMB_AUTH_AES_GMAC || hash == IMB_AUTH_AES_CCM || hash == IMB_AUTH_PON_CRC_BIP ||
+            hash == IMB_AUTH_AES_GMAC || hash == IMB_AUTH_AES_CCM ||
+            hash == IMB_AUTH_AES_CCM_VERIFY || hash == IMB_AUTH_PON_CRC_BIP ||
             hash == IMB_AUTH_SM4_GCM || hash == IMB_AUTH_AES_NCA5 || hash == IMB_AUTH_ZUC_NCA6 ||
             hash == IMB_AUTH_SNOW5G_NCA4)
                 return 1;
@@ -3450,17 +3453,26 @@ test_job_verify_api(struct IMB_MGR *mb_mgr)
                 IMB_CIPHER_MODE cipher;
                 IMB_CIPHER_DIRECTION dir;
                 IMB_HASH_ALG hash;
+                IMB_CHAIN_ORDER order;
                 int err;
         } inv_tab[] = {
-                { IMB_CIPHER_GCM_VERIFY, IMB_DIR_ENCRYPT, IMB_AUTH_AES_GMAC, IMB_ERR_JOB_CIPH_DIR },
-                { IMB_CIPHER_GCM_VERIFY, IMB_DIR_DECRYPT, IMB_AUTH_NULL, IMB_ERR_HASH_ALGO },
+                { IMB_CIPHER_GCM_VERIFY, IMB_DIR_ENCRYPT, IMB_AUTH_AES_GMAC, IMB_ORDER_HASH_CIPHER,
+                  IMB_ERR_JOB_CIPH_DIR },
+                { IMB_CIPHER_GCM_VERIFY, IMB_DIR_DECRYPT, IMB_AUTH_NULL, IMB_ORDER_HASH_CIPHER,
+                  IMB_ERR_HASH_ALGO },
+                { IMB_CIPHER_CCM, IMB_DIR_ENCRYPT, IMB_AUTH_AES_CCM_VERIFY, IMB_ORDER_HASH_CIPHER,
+                  IMB_ERR_JOB_CIPH_DIR },
+                { IMB_CIPHER_CCM, IMB_DIR_DECRYPT, IMB_AUTH_AES_CCM_VERIFY, IMB_ORDER_HASH_CIPHER,
+                  IMB_ERR_JOB_CHAIN_ORDER },
+                { IMB_CIPHER_NULL, IMB_DIR_DECRYPT, IMB_AUTH_AES_CCM_VERIFY, IMB_ORDER_CIPHER_HASH,
+                  IMB_ERR_CIPH_MODE },
         };
 
         printf("Invalid tag verification arguments test:\n");
 
         for (size_t i = 0; i < DIM(inv_tab); i++) {
                 fill_in_job(&template_job, inv_tab[i].cipher, inv_tab[i].dir, inv_tab[i].hash,
-                            IMB_ORDER_HASH_CIPHER, &chacha_ctx, &gcm_ctx);
+                            inv_tab[i].order, &chacha_ctx, &gcm_ctx);
                 /* fill_in_job() selects IMB_CIPHER_GCM for IMB_AUTH_AES_GMAC */
                 template_job.cipher_mode = inv_tab[i].cipher;
                 template_job.hash_alg = inv_tab[i].hash;
@@ -3478,6 +3490,17 @@ test_job_verify_api(struct IMB_MGR *mb_mgr)
                                   IMB_KEY_128_BYTES) != 0 ||
             imb_get_errno(mb_mgr) != IMB_ERR_CIPH_MODE) {
                 printf("%s: AEAD burst API accepted IMB_CIPHER_GCM_VERIFY\n", __func__);
+                return 1;
+        }
+        print_progress();
+
+        fill_in_job(&template_job, IMB_CIPHER_CCM, IMB_DIR_DECRYPT, IMB_AUTH_AES_CCM_VERIFY,
+                    IMB_ORDER_CIPHER_HASH, &chacha_ctx, &gcm_ctx);
+        if (IMB_SUBMIT_AEAD_BURST(mb_mgr, &template_job, 1, IMB_CIPHER_CCM, IMB_DIR_DECRYPT,
+                                  IMB_KEY_128_BYTES) != 0 ||
+            imb_get_errno(mb_mgr) != IMB_ERR_HASH_ALGO ||
+            template_job.status != IMB_STATUS_INVALID_ARGS) {
+                printf("%s: AEAD burst API accepted IMB_AUTH_AES_CCM_VERIFY\n", __func__);
                 return 1;
         }
         print_progress();

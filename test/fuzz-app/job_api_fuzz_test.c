@@ -184,6 +184,7 @@ fill_additional_hash_data(struct IMB_JOB *job, void *buff, uint64_t buffsize)
                         job->u.XCBC._k3 = (uint8_t *) buff;
                 break;
         case IMB_AUTH_AES_CCM:
+        case IMB_AUTH_AES_CCM_VERIFY:
                 if (job->u.CCM.aad != NULL)
                         job->u.CCM.aad = buff;
                 if (job->u.CCM.aad_len_in_bytes > buffsize)

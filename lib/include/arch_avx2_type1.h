@@ -308,6 +308,18 @@ submit_job_aes256_ccm_auth_avx(MB_MGR_CCM_OOO *state, IMB_JOB *job);
 IMB_JOB *
 flush_job_aes256_ccm_auth_avx(MB_MGR_CCM_OOO *state);
 
+IMB_JOB *
+submit_job_aes128_ccm_verify_avx(MB_MGR_CCM_OOO *state, IMB_JOB *job);
+
+IMB_JOB *
+flush_job_aes128_ccm_verify_avx(MB_MGR_CCM_OOO *state);
+
+IMB_JOB *
+submit_job_aes256_ccm_verify_avx(MB_MGR_CCM_OOO *state, IMB_JOB *job);
+
+IMB_JOB *
+flush_job_aes256_ccm_verify_avx(MB_MGR_CCM_OOO *state);
+
 void
 aes_cmac_256_subkey_gen_avx(const void *key_exp, void *key1, void *key2);
 

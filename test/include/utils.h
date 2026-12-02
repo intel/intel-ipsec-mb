@@ -158,6 +158,8 @@ hash_verify_base(const IMB_HASH_ALG hash_alg)
                 return IMB_AUTH_AES_CMAC;
         case IMB_AUTH_AES_CMAC_256_VERIFY:
                 return IMB_AUTH_AES_CMAC_256;
+        case IMB_AUTH_AES_CCM_VERIFY:
+                return IMB_AUTH_AES_CCM;
         default:
                 return hash_alg;
         }
@@ -257,6 +259,8 @@ test_verify_job_setup(struct IMB_JOB *job, const void *exp_tag, const size_t tag
                 job->hash_alg = IMB_AUTH_AES_CMAC_VERIFY;
         else if (job->hash_alg == IMB_AUTH_AES_CMAC_256)
                 job->hash_alg = IMB_AUTH_AES_CMAC_256_VERIFY;
+        else if (job->hash_alg == IMB_AUTH_AES_CCM)
+                job->hash_alg = IMB_AUTH_AES_CCM_VERIFY;
 }
 
 /**

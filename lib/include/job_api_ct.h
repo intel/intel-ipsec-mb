@@ -64,6 +64,8 @@ imb_hash_verify_base(const IMB_HASH_ALG hash_alg)
                 return IMB_AUTH_AES_CMAC;
         case IMB_AUTH_AES_CMAC_256_VERIFY:
                 return IMB_AUTH_AES_CMAC_256;
+        case IMB_AUTH_AES_CCM_VERIFY:
+                return IMB_AUTH_AES_CCM;
         default:
                 return hash_alg;
         }

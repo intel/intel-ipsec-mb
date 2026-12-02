@@ -849,13 +849,14 @@ fill_job(IMB_JOB *job, const struct params_s *params, uint8_t *buf, uint8_t *dig
  * Returns 1 if the combination is valid, 0 otherwise.
  */
 int
-is_valid_combination(const IMB_CIPHER_MODE cipher, const IMB_HASH_ALG hash_alg)
+is_valid_combination(const IMB_CIPHER_MODE cipher, const IMB_HASH_ALG hash)
 {
         /*
          * A verify variant has the same valid combinations as its base
          * algorithm, so map it before the checks below.
          */
         const IMB_CIPHER_MODE c_mode = cipher_verify_base(cipher);
+        const IMB_HASH_ALG hash_alg = hash_verify_base(hash);
 
         /* Skip not supported combinations */
         if ((c_mode == IMB_CIPHER_GCM && hash_alg != IMB_AUTH_AES_GMAC) ||
@@ -1011,7 +1012,7 @@ get_tag_sizes(const struct params_s *params, uint8_t tag_sizes[NUM_TAG_SIZES])
         }
 
         /* If CCM, test all tag sizes supported (4,6,8,10,12,14,16) */
-        if (params->hash_alg == IMB_AUTH_AES_CCM) {
+        if (hash_verify_base(params->hash_alg) == IMB_AUTH_AES_CCM) {
                 for (unsigned i = 4; i <= 16; i += 2)
                         tag_sizes[num_tag_sizes++] = (uint8_t) i;
         } else {

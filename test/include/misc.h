@@ -246,6 +246,8 @@ misc_hash_alg_to_str(const IMB_HASH_ALG mode)
                 return "aes-cmac-verify";
         case IMB_AUTH_AES_CMAC_256_VERIFY:
                 return "aes-cmac-256-verify";
+        case IMB_AUTH_AES_CCM_VERIFY:
+                return "aes-ccm-verify";
         case IMB_AUTH_AES_CMAC_256:
                 return "aes-cmac-256";
         case IMB_AUTH_POLY1305:

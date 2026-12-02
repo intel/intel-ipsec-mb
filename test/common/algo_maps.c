@@ -271,6 +271,7 @@ const uint8_t auth_tag_len_bytes[] = {
         16,                        /* IMB_AUTH_AES_GMAC_256_VERIFY */
         16,                        /* IMB_AUTH_AES_CMAC_VERIFY */
         16,                        /* IMB_AUTH_AES_CMAC_256_VERIFY */
+        16,                        /* IMB_AUTH_AES_CCM_VERIFY */
 };
 
 /* Minimum, maximum and step values of key sizes */
