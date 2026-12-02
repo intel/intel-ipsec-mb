@@ -72,7 +72,7 @@ mksection .text
 %endmacro
 
 
-%macro SUBMIT_FLUSH_JOB_SNOW5G_NEA4 28
+%macro SUBMIT_FLUSH_JOB_SNOW5G_NEA4 25
 %define %%SUBMIT_FLUSH    %1  ;; [in] submit/flush selector
 %define %%UNUSED_LANES    %2  ;; [clobbered] GP register
 %define %%LANE            %3  ;; [clobbered] GP register
@@ -96,11 +96,8 @@ mksection .text
 %define %%KEYSTREAM_SCR   %21 ;; [clobbered] ymm (KEYSTREAM_X2 only)
 %define %%TEMP1_SCR       %22 ;; [clobbered] ymm (KEYSTREAM_X2 only)
 %define %%TEMP2_SCR       %23 ;; [clobbered] ymm (KEYSTREAM_X2 only)
-%define %%CONST_SIGMA     %24 ;; [clobbered] ymm loaded with sigma constant (KEYSTREAM_X2 only)
-%define %%CONST_ALPHA     %25 ;; [clobbered] ymm loaded with alpha constant (KEYSTREAM_X2 only)
-%define %%CONST_BETA      %26 ;; [clobbered] ymm loaded with beta constant (KEYSTREAM_X2 only)
-%define %%CONST_ZERO      %27 ;; [clobbered] ymm zeroed (KEYSTREAM_X2 only)
-%define %%GEN             %28 ;; [in] avx512_gen1/avx512_gen2
+%define %%CONST_ZERO      %24 ;; [clobbered] ymm zeroed (KEYSTREAM_X2 only)
+%define %%GEN             %25 ;; [in] avx512_gen1/avx512_gen2
 
         xor     job_rax, job_rax        ;; assume NULL return job
 
@@ -198,7 +195,7 @@ align_loop
                         {state + _snow5g_args_out}, %%OFFSET, %%TGP0, %%TGP1, %%LP_INIT_KMASK, \
                         %%YMM0, %%YMM1, %%FSM_R3, %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, \
                         %%LFSR_A_NEW_SCR, %%LFSR_B_NEW_SCR, %%KEYSTREAM_SCR, %%TEMP1_SCR, %%TEMP2_SCR, \
-                        %%CONST_SIGMA, %%CONST_ALPHA, %%CONST_BETA, %%CONST_ZERO
+                        %%CONST_ZERO
 
         ;; Update src/dst pointers for lanes not in INIT
         mov             BYTE(%%TGP0), [state + _snow5g_arg_LP_INIT_MASK]
@@ -374,7 +371,7 @@ SUBMIT_JOB_SNOW5G_NEA4_GEN2:
         SNOW5G_FUNC_START
         SUBMIT_FLUSH_JOB_SNOW5G_NEA4 submit, arg3, rbx, rbp, r9, r10, r11, r13, r14, r15, k1, \
                 ymm0, ymm1, ymm2, ymm3, ymm4, ymm5, ymm6, ymm7, ymm8, ymm9, ymm10, ymm11, \
-                ymm12, ymm13, ymm14, ymm15, avx512_gen2
+                ymm12, avx512_gen2
         SNOW5G_FUNC_END
         ret
 
@@ -386,7 +383,7 @@ FLUSH_JOB_SNOW5G_NEA4_GEN2:
         SNOW5G_FUNC_START
         SUBMIT_FLUSH_JOB_SNOW5G_NEA4 flush, arg3, rbx, rbp, r9, r10, r11, r13, r14, r15, k1, \
                 ymm0, ymm1, ymm2, ymm3, ymm4, ymm5, ymm6, ymm7, ymm8, ymm9, ymm10, ymm11, \
-                ymm12, ymm13, ymm14, ymm15, avx512_gen2
+                ymm12, avx512_gen2
         SNOW5G_FUNC_END
         ret
 

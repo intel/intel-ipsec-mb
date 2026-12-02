@@ -352,19 +352,20 @@ endstruc
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Optimized enc/dec for 2-lane (uses pre-loaded pointers and masks)
+;; Lane 0/1 loads and stores are masked with k2/k3.
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-%macro SNOW5G_ENC_DEC_LANE_PAIR_X2 22
+%macro SNOW5G_ENC_DEC_LANE_PAIR_X2 20
 %define %%FSM_R1               %1  ;; [in/out] FSM R1 register
 %define %%FSM_R2               %2  ;; [in/out] FSM R2 register
-%define %%FSM_R3               %3  ;; [in/out] FSM R3 register
+%define %%FSM_R3               %3  ;; [in/out] R3 ^ LFSR_A_HDQ (R3X form, see SNOW5G_FSM_CLOCK_2_R3X)
 %define %%LFSR_A_LDQ           %4  ;; [in/out] LFSR A low DQW
 %define %%LFSR_A_HDQ           %5  ;; [in/out] LFSR A high DQW
 %define %%LFSR_B_LDQ           %6  ;; [in/out] LFSR B low DQW
 %define %%LFSR_B_HDQ           %7  ;; [in/out] LFSR B high DQW
-%define %%LFSR_A_NEW           %8  ;; [clobbered] ymm register for new LFSR_A_HDQ
-%define %%LFSR_B_NEW           %9  ;; [clobbered] ymm register for new LFSR_B_HDQ
-%define %%KEYSTREAM_SAVE_REG   %10 ;; [in/out] ymm register to save keystream
+%define %%LFSR_A_NEW           %8  ;; [clobbered] ymm scratch
+%define %%LFSR_B_NEW           %9  ;; [clobbered] ymm scratch
+%define %%KEYSTREAM_SAVE_REG   %10 ;; [clobbered] ymm scratch
 %define %%TEMP1                %11 ;; [clobbered] temporary ymm register
 %define %%TEMP2                %12 ;; [clobbered] temporary ymm register
 %define %%SRC_PTR0             %13 ;; [in] pre-loaded src pointer lane 0
@@ -372,26 +373,13 @@ endstruc
 %define %%DST_PTR0             %15 ;; [in] pre-loaded dst pointer lane 0
 %define %%DST_PTR1             %16 ;; [in] pre-loaded dst pointer lane 1
 %define %%OFFSET               %17 ;; [in] current offset to src/dst
-%define %%CONST_SIGMA          %18 ;; [in] ymm with sigma shuffle constant
-%define %%CONST_ALPHA          %19 ;; [in] ymm with alpha polynomial constant
-%define %%CONST_BETA           %20 ;; [in] ymm with beta polynomial constant
-%define %%CONST_ZERO           %21 ;; [in] ymm with zero (AES round key)
-%define %%MEM_LANES            %22 ;; [in] lane selector: SNOW5G_BOTH_LANES, _LANE0_ONLY, _LANE1_ONLY or _NO_LANES
+%define %%CONST_ZERO           %18 ;; [in] ymm with zero (AES round key)
+%define %%MEM_LANES            %19 ;; [in] lane selector: SNOW5G_BOTH_LANES, _LANE0_ONLY, _LANE1_ONLY or _NO_LANES
+%define %%KREG_INIT            %20 ;; [in] k-register: lanes in init mode (keystream fed back to the LFSR)
 
+        ;; keystream = (LFSR_B_HDQ + R1) XOR R2
         vpaddw          %%KEYSTREAM_SAVE_REG, %%LFSR_B_HDQ, %%FSM_R1
         vpxorq          %%KEYSTREAM_SAVE_REG, %%FSM_R2, %%KEYSTREAM_SAVE_REG
-
-        ;; FSM clock + LFSR A update (critical path first)
-        vpxorq          %%TEMP1, %%LFSR_A_HDQ, %%FSM_R3
-        vpalignr        %%LFSR_A_NEW, %%LFSR_A_HDQ, %%LFSR_A_LDQ, 14
-        vpaddw          %%TEMP1, %%TEMP1, %%FSM_R2
-        vpsraw          %%TEMP2, %%LFSR_A_LDQ, 15
-        vaesenc         %%FSM_R3, %%FSM_R2, %%CONST_ZERO
-        vpaddw          %%LFSR_B_NEW, %%LFSR_A_LDQ, %%LFSR_A_LDQ
-        vpternlogq      %%LFSR_B_NEW, %%TEMP2, %%CONST_ALPHA, 0x78
-        vaesenc         %%FSM_R2, %%FSM_R1, %%CONST_ZERO
-        vpternlogq      %%LFSR_B_NEW, %%LFSR_A_NEW, %%LFSR_B_LDQ, 0x96
-        vpshufb         %%FSM_R1, %%TEMP1, %%CONST_SIGMA
 
         ;; Enc/dec output: no memory access is issued for a lane in init/idle mode
 %if %%MEM_LANES == SNOW5G_BOTH_LANES || %%MEM_LANES == SNOW5G_LANE0_ONLY
@@ -406,25 +394,20 @@ endstruc
         vmovdqu8        [%%DST_PTR1 + %%OFFSET]{k3}, XWORD(%%TEMP2)
 %endif
 
-        ;; LFSR B update
-        vpaddw          %%TEMP1, %%LFSR_B_LDQ, %%LFSR_B_LDQ
-        vpsraw          %%TEMP2, %%LFSR_B_LDQ, 15
-        vpternlogq      %%TEMP1, %%TEMP2, %%CONST_BETA, 0x78
-        vpternlogq      %%LFSR_A_LDQ, %%TEMP1, %%LFSR_B_HDQ, 0x96
-
-        vpxorq          %%LFSR_B_NEW{k1}, %%LFSR_B_NEW, %%KEYSTREAM_SAVE_REG
-
-        vmovdqa32       %%LFSR_B_LDQ, %%LFSR_B_HDQ
-        vmovdqa32       %%LFSR_B_HDQ, %%LFSR_A_LDQ
-        vmovdqa32       %%LFSR_A_LDQ, %%LFSR_A_HDQ
-        vmovdqa32       %%LFSR_A_HDQ, %%LFSR_B_NEW
+        ;; FSM clock in R3X form around the LFSR update (FSM_R3 holds R3 ^ LFSR_A_HDQ);
+        ;; the keystream is fed back under %%KREG_INIT for lanes in init mode
+        vpaddw          %%LFSR_A_NEW, %%FSM_R3, %%FSM_R2        ;; T = R3X + R2 (sigma input)
+        SNOW5G_LFSR_UPDATE %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, \
+                %%TEMP1, %%LFSR_B_NEW, %%KEYSTREAM_SAVE_REG, %%KREG_INIT, %%TEMP2, %%KEYSTREAM_SAVE_REG
+        SNOW5G_FSM_CLOCK_2_R3X %%FSM_R1, %%FSM_R2, %%FSM_R3, %%LFSR_A_HDQ, %%CONST_ZERO, %%LFSR_A_NEW
 
 %endmacro
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; SNOW5G cipher - generates keystream blocks for lane pair 0 (2 buffers)
+;; Clobbers k2/k3 (lane 0/1 load/store masks, loaded from the state).
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-%macro SNOW5G_KEYSTREAM_X2 24
+%macro SNOW5G_KEYSTREAM_X2 21
 %xdefine %%STATE_PTR            %1  ;; [in] FSM_LFSR state structure pointer
 %xdefine %%COUNT                %2  ;; [in/clobbered] number of 16-byte blocks
 %xdefine %%SRC_PTRS             %3  ;; [in] address of array of pointers to src
@@ -445,10 +428,7 @@ endstruc
 %xdefine %%KEYSTREAM_SCR        %18 ;; [clobbered] ymm scratch (keystream save)
 %xdefine %%TEMP1_SCR            %19 ;; [clobbered] ymm scratch
 %xdefine %%TEMP2_SCR            %20 ;; [clobbered] ymm scratch
-%xdefine %%CONST_SIGMA_REG      %21 ;; [clobbered] ymm: loaded with sigma constant
-%xdefine %%CONST_ALPHA_REG      %22 ;; [clobbered] ymm: loaded with alpha constant
-%xdefine %%CONST_BETA_REG       %23 ;; [clobbered] ymm: loaded with beta constant
-%xdefine %%CONST_ZERO_REG       %24 ;; [clobbered] ymm: zeroed (AES round key)
+%xdefine %%CONST_ZERO_REG       %21 ;; [clobbered] ymm: zeroed (AES round key)
 
         test            DWORD(%%COUNT), DWORD(%%COUNT)
         jz              %%end_key_stream_x2
@@ -462,9 +442,6 @@ endstruc
         kmovw           k2, [%%STATE_PTR + _snow5g_args_LD_ST_MASK + 0]
         kmovw           k3, [%%STATE_PTR + _snow5g_args_LD_ST_MASK + 2]
 
-        vmovdqa64       %%CONST_SIGMA_REG, [rel sigma]
-        vmovdqa64       %%CONST_ALPHA_REG, [rel alpha]
-        vmovdqa64       %%CONST_BETA_REG, [rel beta]
         vpxorq          %%CONST_ZERO_REG, %%CONST_ZERO_REG, %%CONST_ZERO_REG
 
         mov             %%TGP0, [%%SRC_PTRS + 0]
@@ -473,6 +450,7 @@ endstruc
         ;; even masked-out loads/stores walking with the shared offset stall on
         ;; each other. Select a loop that issues memory operations only for the
         ;; working lanes.
+        vpxorq          %%FSM_R3, %%FSM_R3, %%LFSR_A_HDQ        ;; R3X = R3 ^ LFSR_A_HDQ
         ;; Loop variants in emission order: both lanes (fall through), lane 1 only
         ;; (reached via _lane0_off, falls through from it), lane 0 only, no lanes.
         ktestw          k2, k2
@@ -506,7 +484,7 @@ align_loop
                 %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, \
                 %%LFSR_A_NEW_SCR, %%LFSR_B_NEW_SCR, %%KEYSTREAM_SCR, %%TEMP1_SCR, %%TEMP2_SCR, \
                 %%TGP0, %%TGP1, r12, r13, %%OFFSET, \
-                %%CONST_SIGMA_REG, %%CONST_ALPHA_REG, %%CONST_BETA_REG, %%CONST_ZERO_REG, %%ML
+                %%CONST_ZERO_REG, %%ML, %%KREG1
 
         add             %%OFFSET, 16
         dec             %%COUNT
@@ -518,6 +496,7 @@ align_loop
 %endrep
 align_label
 %%_loops_done:
+        vpxorq          %%FSM_R3, %%FSM_R3, %%LFSR_A_HDQ        ;; R3 = R3X ^ LFSR_A_HDQ
 
         LFSR_FSM_STATE_X2 %%STATE_PTR, STORE, %%FSM_R1, %%FSM_R2, %%FSM_R3, \
                 %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ
@@ -559,8 +538,8 @@ align_label
 %endmacro
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; FSM clock for pure cipher-phase loops (no LFSR feedback from the keystream) with the
-;; R3 ^ A_HDQ XOR folded into the AES round key.
+;; FSM clock with the R3 ^ A_HDQ XOR folded into the AES round key, for cipher-phase loops
+;; and for rounds with init keystream feedback into the LFSR.
 ;;
 ;; Convention: the loop carries R3X = R3 ^ A_HDQ, with A_HDQ of the CURRENT state.
 ;; R3 is only ever read as (A_HDQ ^ R3), so
@@ -568,9 +547,10 @@ align_label
 ;;     R3X'= AESENC(R2, round key = A_HDQ') (= AESR(R2) ^ A_HDQ')
 ;;     R2' = AESENC(R1, zero)
 ;;     R1' = sigma(T)
-;; A_HDQ' is the LFSR A high dqword AFTER this round's LFSR update, so the round is split:
-;; the caller computes T (vpaddw T, R3X, R2) before the LFSR update, this macro does the
-;; rest after it (the LFSR update has no FSM dependency in the cipher phase).
+;; A_HDQ' is the LFSR A high dqword AFTER this round's LFSR update, including the keystream
+;; feedback of lanes in init mode, so the round is split: the caller computes T (vpaddw T,
+;; R3X, R2) before the LFSR update, this macro does the rest after it. R3X' must not be
+;; computed before the feedback is XORed into A_HDQ'.
 ;; R2 is read by R3X' before R2' overwrites it, in program order; register renaming
 ;; removes the false dependency, no move is needed.
 ;; Enter the loop with R3X = R3 ^ A_HDQ and leave it with R3 = R3X ^ A_HDQ.
@@ -579,7 +559,7 @@ align_label
 %define %%FSM_R1     %1  ;; [in/out] ymm: FSM R1
 %define %%FSM_R2     %2  ;; [in/out] ymm: FSM R2
 %define %%FSM_R3X    %3  ;; [in/out] ymm: R3 ^ A_HDQ, for the next round
-%define %%A_HDQ_NEXT %4  ;; [in] ymm: LFSR A high dqword after the LFSR update
+%define %%A_HDQ_NEXT %4  ;; [in] ymm: LFSR A high dqword after the LFSR update (incl. init feedback)
 %define %%ZERO       %5  ;; [in] ymm: all zero (AES round key of R2')
 %define %%TEMP       %6  ;; [in] ymm: T = R3X + R2, computed before the LFSR update
         vaesenc         %%FSM_R3X, %%FSM_R2, %%A_HDQ_NEXT
