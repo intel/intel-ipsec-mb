@@ -123,14 +123,9 @@ endstruc
 %endmacro
 
 ;;; ===========================================================================
-;;; AES CCM auth job submit & flush
+;;; Saves callee-saved registers and sets up the stack frame
 ;;; ===========================================================================
-;;; SUBMIT_FLUSH [in] - SUBMIT, FLUSH job selection
-%macro GENERIC_SUBMIT_FLUSH_JOB_AES_CCM_AUTH_SSE 3
-%define %%SUBMIT_FLUSH %1 ;; [in] "SUBMIT" or "FLUSH" selection
-%define %%AES_CBC_MAC  %2 ;; [in] function to process CBC MAC algorithm on all lanes
-%define %%NROUNDS      %3 ;; [in] number of AESENC rounds (9 - aes128; 11 - aes192; 13 - aes256)
-
+%macro FUNC_SAVE 0
         mov     rax, rsp
         sub     rsp, STACK_size
         and     rsp, -16
@@ -156,6 +151,43 @@ endstruc
         movdqa  [rsp + _xmm_save + 16*9], xmm15
 %endif
         mov     [rsp + _rsp_save], rax  ; original SP
+%endmacro
+
+;;; ===========================================================================
+;;; Restores callee-saved registers and the stack pointer
+;;; ===========================================================================
+%macro FUNC_RESTORE 0
+        mov     rbx, [rsp + _gpr_save + 8*0]
+        mov     rbp, [rsp + _gpr_save + 8*1]
+        mov     r12, [rsp + _gpr_save + 8*2]
+        mov     r13, [rsp + _gpr_save + 8*3]
+        mov     r14, [rsp + _gpr_save + 8*4]
+        mov     r15, [rsp + _gpr_save + 8*5]
+%ifndef LINUX
+        mov     rsi, [rsp + _gpr_save + 8*6]
+        mov     rdi, [rsp + _gpr_save + 8*7]
+        movdqa  xmm6,  [rsp + _xmm_save + 16*0]
+        movdqa  xmm7,  [rsp + _xmm_save + 16*1]
+        movdqa  xmm8,  [rsp + _xmm_save + 16*2]
+        movdqa  xmm9,  [rsp + _xmm_save + 16*3]
+        movdqa  xmm10, [rsp + _xmm_save + 16*4]
+        movdqa  xmm11, [rsp + _xmm_save + 16*5]
+        movdqa  xmm12, [rsp + _xmm_save + 16*6]
+        movdqa  xmm13, [rsp + _xmm_save + 16*7]
+        movdqa  xmm14, [rsp + _xmm_save + 16*8]
+        movdqa  xmm15, [rsp + _xmm_save + 16*9]
+%endif
+        mov     rsp, [rsp + _rsp_save]  ; original SP
+%endmacro
+
+;;; ===========================================================================
+;;; AES CCM auth job submit & flush
+;;; ===========================================================================
+;;; SUBMIT_FLUSH [in] - SUBMIT, FLUSH job selection
+%macro GENERIC_SUBMIT_FLUSH_JOB_AES_CCM_AUTH_SSE 3
+%define %%SUBMIT_FLUSH %1 ;; [in] "SUBMIT" or "FLUSH" selection
+%define %%AES_CBC_MAC  %2 ;; [in] function to process CBC MAC algorithm on all lanes
+%define %%NROUNDS      %3 ;; [in] number of AESENC rounds (9 - aes128; 11 - aes192; 13 - aes256)
 
         ;; Find free lane
         mov     unused_lanes, [state + _aes_ccm_unused_lanes]
@@ -432,35 +464,6 @@ align_label
         movdqa  [state + _aes_ccm_init_blocks + min_idx + 2*16], xmm0
         movdqa  [state + _aes_ccm_init_blocks + min_idx + 3*16], xmm0
 %endif
-
-align_label
-%%_return:
-        mov     rbx, [rsp + _gpr_save + 8*0]
-        mov     rbp, [rsp + _gpr_save + 8*1]
-        mov     r12, [rsp + _gpr_save + 8*2]
-        mov     r13, [rsp + _gpr_save + 8*3]
-        mov     r14, [rsp + _gpr_save + 8*4]
-        mov     r15, [rsp + _gpr_save + 8*5]
-%ifndef LINUX
-        mov     rsi, [rsp + _gpr_save + 8*6]
-        mov     rdi, [rsp + _gpr_save + 8*7]
-        movdqa  xmm6,  [rsp + _xmm_save + 16*0]
-        movdqa  xmm7,  [rsp + _xmm_save + 16*1]
-        movdqa  xmm8,  [rsp + _xmm_save + 16*2]
-        movdqa  xmm9,  [rsp + _xmm_save + 16*3]
-        movdqa  xmm10, [rsp + _xmm_save + 16*4]
-        movdqa  xmm11, [rsp + _xmm_save + 16*5]
-        movdqa  xmm12, [rsp + _xmm_save + 16*6]
-        movdqa  xmm13, [rsp + _xmm_save + 16*7]
-        movdqa  xmm14, [rsp + _xmm_save + 16*8]
-        movdqa  xmm15, [rsp + _xmm_save + 16*9]
-%endif
-        mov     rsp, [rsp + _rsp_save]  ; original SP
-        ret
-
-align_label
-%%_return_null:
-        xor     job_rax, job_rax
         jmp     %%_return
 
 align_label
@@ -544,6 +547,13 @@ align_label
 %else
         jmp     %%_ccm_round
 %endif
+
+align_label
+%%_return_null:
+        xor     job_rax, job_rax
+
+align_label
+%%_return:
 %endmacro
 
 %endif ;; MB_MGR_AES_CCM_SUBMIT_FLUSH_SSE_INC
