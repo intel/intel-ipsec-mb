@@ -270,83 +270,34 @@ endstruc
 %endmacro
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; XOR keystream with source input and write to destination
+;; Generate keystream (saved to the stack), clock FSM and update LFSR for one
+;; lane pair, without encrypting data (init rounds and HQP generation).
+;; The keystream is fed back into the LFSR under %%KREG_INIT.
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-%macro WRITE_KEYSTREAM_XOR_LANE 12
-%define %%KEYSTREAM_MEM       %1  ;; [in] memory reference to keystream (128-bit)
-%define %%LANE_PAIR           %2  ;; [in] lane pair index (0,1,2,3)
-%define %%LANE_INDEX          %3  ;; [in] lane index within pair (0 or 1)
-%define %%TEMP_XMM1           %4  ;; [clobbered] temporary xmm register
-%define %%TEMP_XMM2           %5  ;; [clobbered] temporary xmm register
-%define %%SRC_PTRS            %6  ;; [in] address of array of pointers to src buffers
-%define %%DST_PTRS            %7  ;; [in] address of array of pointers to dst buffers
-%define %%STATE_PTR           %8  ;; [in] pointer to state structure
-%define %%OFFSET              %9  ;; [in] current offset to src/dst
-%define %%TGP0                %10 ;; [clobbered] temporary 64bit register
-%define %%TGP1                %11 ;; [clobbered] temporary 64bit register
-%define %%KREG                %12 ;; [clobbered] k-register for masking
-
-        ;; Load the keystream from memory
-        vmovdqa32       XWORD(%%TEMP_XMM1), %%KEYSTREAM_MEM
-
-        mov             %%TGP0, [%%SRC_PTRS + ((%%LANE_PAIR * 2 + %%LANE_INDEX) * 8)]
-        mov             %%TGP1, [%%DST_PTRS + ((%%LANE_PAIR * 2 + %%LANE_INDEX) * 8)]
-        kmovw           %%KREG, [%%STATE_PTR + _snow5g_args_LD_ST_MASK + (%%LANE_PAIR * 4 + %%LANE_INDEX * 2)]
-        vmovdqu8        XWORD(%%TEMP_XMM2){%%KREG}{z}, [%%TGP0 + %%OFFSET]
-        vpxorq          XWORD(%%TEMP_XMM1), XWORD(%%TEMP_XMM1), XWORD(%%TEMP_XMM2)
-        vmovdqu8        [%%TGP1 + %%OFFSET]{%%KREG}, XWORD(%%TEMP_XMM1)
-
-%endmacro
-
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; Generate keystream, encrypt/decrypt, clock FSM and update LFSR for one lane pair
-;; When SKIP_XOR is 1, only generates keystream (for HQP generation)
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-%macro SNOW5G_ENC_DEC_LANE_PAIR 22
-%define %%LANE_PAIR            %1  ;; [in] lane pair index (0,1,2,3)
-%define %%FSM_R1               %2  ;; [in/out] FSM R1 register
-%define %%FSM_R2               %3  ;; [in/out] FSM R2 register
-%define %%FSM_R3               %4  ;; [in/out] FSM R3 register
-%define %%LFSR_A_LDQ           %5  ;; [in/out] LFSR A low DQW
-%define %%LFSR_A_HDQ           %6  ;; [in/out] LFSR A high DQW
-%define %%LFSR_B_LDQ           %7  ;; [in/out] LFSR B low DQW
-%define %%LFSR_B_HDQ           %8  ;; [in/out] LFSR B high DQW
-%define %%LFSR_A_SAVE_REG      %9  ;; [clobbered] ymm register for new LFSR_A_HDQ
-%define %%LFSR_B_SAVE_REG      %10 ;; [clobbered] ymm register for new LFSR_B_HDQ
-%define %%KEYSTREAM_SAVE       %11 ;; [in] stack offset for keystream save
-%define %%TEMP1                %12 ;; [clobbered] temporary ymm register
-%define %%TEMP2                %13 ;; [clobbered] temporary ymm register
-%define %%SRC_PTRS             %14 ;; [in] address of array of pointers to src buffers (ignored if SKIP_XOR=1)
-%define %%DST_PTRS             %15 ;; [in] address of array of pointers to dst buffers (ignored if SKIP_XOR=1)
-%define %%STATE_PTR            %16 ;; [in] pointer to state structure (ignored if SKIP_XOR=1)
-%define %%OFFSET               %17 ;; [in] current offset to src/dst (ignored if SKIP_XOR=1)
-%define %%TGP0                 %18 ;; [clobbered] temporary 64bit register (ignored if SKIP_XOR=1)
-%define %%TGP1                 %19 ;; [clobbered] temporary 64bit register (ignored if SKIP_XOR=1)
-%define %%KREG_INIT            %20 ;; [in] k-register mask for INIT phase
-%define %%KREG_LDST            %21 ;; [clobbered] k-register for load/store masking (ignored if SKIP_XOR=1)
-%define %%SKIP_XOR             %22 ;; [in] 1 to skip XOR/write (keystream only), 0 for normal enc/dec
+%macro SNOW5G_KEYSTREAM_ONLY_ROUND_X2 13
+%define %%FSM_R1               %1  ;; [in/out] FSM R1 register
+%define %%FSM_R2               %2  ;; [in/out] FSM R2 register
+%define %%FSM_R3               %3  ;; [in/out] FSM R3 register
+%define %%LFSR_A_LDQ           %4  ;; [in/out] LFSR A low DQW
+%define %%LFSR_A_HDQ           %5  ;; [in/out] LFSR A high DQW
+%define %%LFSR_B_LDQ           %6  ;; [in/out] LFSR B low DQW
+%define %%LFSR_B_HDQ           %7  ;; [in/out] LFSR B high DQW
+%define %%LFSR_A_SAVE_REG      %8  ;; [clobbered] ymm register for new LFSR_A_HDQ
+%define %%LFSR_B_SAVE_REG      %9  ;; [clobbered] ymm register for new LFSR_B_HDQ
+%define %%KEYSTREAM_SAVE       %10 ;; [in] stack offset for keystream save
+%define %%TEMP1                %11 ;; [clobbered] temporary ymm register
+%define %%TEMP2                %12 ;; [clobbered] temporary ymm register
+%define %%KREG_INIT            %13 ;; [in] k-register mask for INIT phase
 
         ;; Generate keystream
         vpaddw          %%TEMP1, %%LFSR_B_HDQ, %%FSM_R1
         vpxorq          %%TEMP1, %%FSM_R2, %%TEMP1
         vmovdqa32       [rsp + %%KEYSTREAM_SAVE], %%TEMP1
 
-%if (%%SKIP_XOR == 0)
-        ;; XOR keystream with input data and write to output
-        WRITE_KEYSTREAM_XOR_LANE [rsp + %%KEYSTREAM_SAVE], %%LANE_PAIR, 0, %%TEMP1, %%TEMP2, %%SRC_PTRS, %%DST_PTRS, %%STATE_PTR, \
-                                %%OFFSET, %%TGP0, %%TGP1, %%KREG_LDST
-        WRITE_KEYSTREAM_XOR_LANE [rsp + %%KEYSTREAM_SAVE + 16], %%LANE_PAIR, 1, %%TEMP1, %%TEMP2, %%SRC_PTRS, %%DST_PTRS, %%STATE_PTR, \
-                                %%OFFSET, %%TGP0, %%TGP1, %%KREG_LDST
-%endif
-
         SNOW5G_FSM_CLOCK_2 %%FSM_R1, %%FSM_R2, %%FSM_R3, %%LFSR_A_HDQ, %%TEMP2, %%LFSR_A_SAVE_REG
-%if (%%SKIP_XOR == 0)
-        SNOW5G_LFSR_UPDATE %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, %%LFSR_A_SAVE_REG, %%LFSR_B_SAVE_REG, {[rsp + %%KEYSTREAM_SAVE]}, %%KREG_INIT, %%TEMP1, %%TEMP2
-%else
         ;; keystream still live in TEMP1: feed the init XOR from the register
         ;; (keeps the store->load round trip off the LFSR critical path)
         SNOW5G_LFSR_UPDATE %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, %%LFSR_A_SAVE_REG, %%LFSR_B_SAVE_REG, %%TEMP1, %%KREG_INIT, %%TEMP2, %%TEMP1
-%endif
 
 %endmacro
 
@@ -617,17 +568,17 @@ align_label
         mov     DWORD(%%LOOP_CTR), 15
 align_loop
 %%init_loop_x2:
-        SNOW5G_ENC_DEC_LANE_PAIR 0, %%FSM_R1, %%FSM_R2, %%FSM_R3, \
+        SNOW5G_KEYSTREAM_ONLY_ROUND_X2 %%FSM_R1, %%FSM_R2, %%FSM_R3, \
                 %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, \
                 %%SAVE_A, %%SAVE_B, %%KEYSTREAM_OFF, \
-                %%TEMP0, %%TEMP1, 0, 0, 0, 0, r10, r11, %%K_ONES, k3, 1
+                %%TEMP0, %%TEMP1, %%K_ONES
         dec     DWORD(%%LOOP_CTR)
         jnz     %%init_loop_x2
         XOR_KEY_INTO_REG %%KEY_PTRS, 0, 1, 0,  %%FSM_R1, %%TEMP0
-        SNOW5G_ENC_DEC_LANE_PAIR 0, %%FSM_R1, %%FSM_R2, %%FSM_R3, \
+        SNOW5G_KEYSTREAM_ONLY_ROUND_X2 %%FSM_R1, %%FSM_R2, %%FSM_R3, \
                 %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, \
                 %%SAVE_A, %%SAVE_B, %%KEYSTREAM_OFF, \
-                %%TEMP0, %%TEMP1, 0, 0, 0, 0, r10, r11, %%K_ONES, k3, 1
+                %%TEMP0, %%TEMP1, %%K_ONES
         XOR_KEY_INTO_REG %%KEY_PTRS, 0, 1, 16, %%FSM_R1, %%TEMP0
 %endmacro
 
@@ -689,24 +640,24 @@ align_loop
                 %%SAVE_A, %%SAVE_B, %%TEMP0, %%TEMP1, %%LOOP_CTR, %%K_ONES
 
         kxord   %%K_ZERO, %%K_ZERO, %%K_ZERO
-        SNOW5G_ENC_DEC_LANE_PAIR 0, %%FSM_R1, %%FSM_R2, %%FSM_R3, \
+        SNOW5G_KEYSTREAM_ONLY_ROUND_X2 %%FSM_R1, %%FSM_R2, %%FSM_R3, \
                 %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, \
                 %%SAVE_A, %%SAVE_B, %%KEYSTREAM_OFF, \
-                %%TEMP0, %%TEMP1, 0, 0, 0, 0, r10, r11, %%K_ZERO, k3, 1
+                %%TEMP0, %%TEMP1, %%K_ZERO
         vmovdqa32       %%TEMP0, [rsp + %%KEYSTREAM_OFF]
         vmovdqu32       [%%HQP_OUT + 0*48 + 0], XWORD(%%TEMP0)
         vextracti32x4   [%%HQP_OUT + 1*48 + 0], %%TEMP0, 1
-        SNOW5G_ENC_DEC_LANE_PAIR 0, %%FSM_R1, %%FSM_R2, %%FSM_R3, \
+        SNOW5G_KEYSTREAM_ONLY_ROUND_X2 %%FSM_R1, %%FSM_R2, %%FSM_R3, \
                 %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, \
                 %%SAVE_A, %%SAVE_B, %%KEYSTREAM_OFF, \
-                %%TEMP0, %%TEMP1, 0, 0, 0, 0, r10, r11, %%K_ZERO, k3, 1
+                %%TEMP0, %%TEMP1, %%K_ZERO
         vmovdqa32       %%TEMP0, [rsp + %%KEYSTREAM_OFF]
         vmovdqu32       [%%HQP_OUT + 0*48 + 16], XWORD(%%TEMP0)
         vextracti32x4   [%%HQP_OUT + 1*48 + 16], %%TEMP0, 1
-        SNOW5G_ENC_DEC_LANE_PAIR 0, %%FSM_R1, %%FSM_R2, %%FSM_R3, \
+        SNOW5G_KEYSTREAM_ONLY_ROUND_X2 %%FSM_R1, %%FSM_R2, %%FSM_R3, \
                 %%LFSR_A_LDQ, %%LFSR_A_HDQ, %%LFSR_B_LDQ, %%LFSR_B_HDQ, \
                 %%SAVE_A, %%SAVE_B, %%KEYSTREAM_OFF, \
-                %%TEMP0, %%TEMP1, 0, 0, 0, 0, r10, r11, %%K_ZERO, k3, 1
+                %%TEMP0, %%TEMP1, %%K_ZERO
         vmovdqa32       %%TEMP0, [rsp + %%KEYSTREAM_OFF]
         vmovdqu32       [%%HQP_OUT + 0*48 + 32], XWORD(%%TEMP0)
         vextracti32x4   [%%HQP_OUT + 1*48 + 32], %%TEMP0, 1
