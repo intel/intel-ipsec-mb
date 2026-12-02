@@ -73,21 +73,58 @@ snow5g_nea4_job_cleanup(struct IMB_JOB *job, void *ctx)
         job->user_data = NULL;
 }
 
+static const struct kat_cipher_job_ops snow5g_nea4_ops = {
+        .prepare = snow5g_nea4_job_prepare,
+        .cleanup = snow5g_nea4_job_cleanup,
+        .cipher_mode = IMB_CIPHER_SNOW5G_NEA4,
+        .cipher_direction = IMB_DIR_ENCRYPT,
+        .chain_order = IMB_ORDER_HASH_CIPHER,
+        .key_len_in_bytes = SNOW5G_KEY_SIZE,
+        .in_place = 0,
+};
+
 static int
 run_snow5g_jobs(IMB_MGR *mgr, const struct cipher_test *vec, const uint32_t num_jobs)
 {
         const struct cipher_test *vec_ptr = vec;
-        const struct kat_cipher_job_ops ops = {
-                .prepare = snow5g_nea4_job_prepare,
-                .cleanup = snow5g_nea4_job_cleanup,
-                .cipher_mode = IMB_CIPHER_SNOW5G_NEA4,
-                .cipher_direction = IMB_DIR_ENCRYPT,
-                .chain_order = IMB_ORDER_HASH_CIPHER,
-                .key_len_in_bytes = SNOW5G_KEY_SIZE,
-                .in_place = 0,
-        };
 
-        return kat_cipher_test_submit_flush(mgr, &vec_ptr, 1, num_jobs, &ops);
+        return kat_cipher_test_submit_flush(mgr, &vec_ptr, 1, num_jobs, &snow5g_nea4_ops);
+}
+
+/**
+ * @brief Alternate the shortest and longest vectors, so the lanes of a pair get
+ * different message lengths: the lane that finishes first takes a new job (init
+ * rounds) while the other lane is still in the middle of its message.
+ */
+static void
+test_mixed_lengths(IMB_MGR *mgr, struct test_suite_context *ctx, const struct cipher_test *vectors)
+{
+        const struct cipher_test *shortest = vectors;
+        const struct cipher_test *longest = vectors;
+
+        for (const struct cipher_test *v = vectors; v->msg != NULL; v++) {
+                if (v->msgSize < shortest->msgSize)
+                        shortest = v;
+                if (v->msgSize > longest->msgSize)
+                        longest = v;
+        }
+
+        const struct cipher_test *const short_first[] = { shortest, longest };
+        const struct cipher_test *const long_first[] = { longest, shortest };
+        const struct cipher_test *const *const tabs[] = { short_first, long_first };
+
+        for (size_t t = 0; t < DIM(tabs); t++) {
+                for (uint32_t i = 0; i < test_num_jobs_size; i++) {
+                        if (kat_cipher_test_submit_flush(mgr, tabs[t], 2, test_num_jobs[i],
+                                                         &snow5g_nea4_ops)) {
+                                printf("Error mixed lengths (%s first), jobs: %u\n",
+                                       t == 0 ? "short" : "long", test_num_jobs[i]);
+                                test_suite_update(ctx, 0, 1);
+                        } else {
+                                test_suite_update(ctx, 1, 0);
+                        }
+                }
+        }
 }
 
 static void
@@ -124,6 +161,7 @@ snow5g_nea4_test(IMB_MGR *mgr)
 
         for (uint32_t i = 0; i < test_num_jobs_size; i++)
                 test_vectors(mgr, &ctx, snow5g_nea4_vectors, test_num_jobs[i]);
+        test_mixed_lengths(mgr, &ctx, snow5g_nea4_vectors);
 
         free_snow5g_nea4_vectors(jctx);
         return test_suite_end(&ctx);
