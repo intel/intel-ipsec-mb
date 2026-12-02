@@ -85,9 +85,67 @@ kat_aead_cleanup_resources(struct IMB_JOB *job, const struct kat_aead_job_ops *o
         job->user_data = NULL;
 }
 
+/**
+ * @brief Returns the tag verification mode of a job
+ *
+ * @param [in] ops     AEAD job operations
+ * @param [in] job_idx job index in the batch
+ *
+ * @return verification mode of the job
+ */
+static enum test_verify_mode
+kat_aead_job_verify_mode(const struct kat_aead_job_ops *ops, const uint32_t job_idx)
+{
+        if (ops->verify != TEST_VERIFY_MIXED)
+                return ops->verify;
+
+        return (job_idx & 1) ? TEST_VERIFY_FAIL_LAST : TEST_VERIFY_PASS;
+}
+
+/**
+ * @brief Returns the errno of the last call, or the previous one if it is 0
+ *
+ * A tag mismatch is reported by the call that completed the job,
+ * which can come before the call that returns the job.
+ *
+ * @param [in] mb_mgr   pointer to multi-buffer manager
+ * @param [in] last_err errno kept from previous calls
+ *
+ * @return errno of the last call if non-zero, \a last_err otherwise
+ */
+static int
+kat_aead_last_errno(struct IMB_MGR *mb_mgr, const int last_err)
+{
+        const int err = imb_get_errno(mb_mgr);
+
+        return (err != 0) ? err : last_err;
+}
+
+/**
+ * @brief Checks the errno of a batch with mixed verification modes
+ *
+ * @param [in] ops      AEAD job operations
+ * @param [in] num_jobs number of jobs in the batch
+ * @param [in] err      last non-zero errno of the batch
+ *
+ * @return 0 on success or -1 on failure
+ */
+static int
+kat_aead_mixed_errno_check(const struct kat_aead_job_ops *ops, const uint32_t num_jobs,
+                           const int err)
+{
+        const int exp_err = (num_jobs > 1) ? IMB_ERR_JOB_AUTH_VERIFY_FAILED : 0;
+
+        if (ops->verify != TEST_VERIFY_MIXED || err == exp_err)
+                return 0;
+
+        printf("Mixed verify batch errno %d, expected %d\n", err, exp_err);
+        return -1;
+}
+
 static int
 kat_aead_prepare_job(struct IMB_MGR *mb_mgr, struct IMB_JOB *job, const struct aead_test *vec,
-                     const struct kat_aead_job_ops *ops)
+                     const uint32_t job_idx, const struct kat_aead_job_ops *ops)
 {
         const size_t msg_len = vec->msgSize / 8;
         const size_t tag_len = vec->tagSize / 8;
@@ -112,7 +170,8 @@ kat_aead_prepare_job(struct IMB_MGR *mb_mgr, struct IMB_JOB *job, const struct a
                 kat_aead_job_cleanup(job, ops);
                 return -1;
         }
-        test_verify_job_setup(job, vec->tag, tag_len, ops->verify);
+        job->user_data2 = (void *) (uintptr_t) job_idx;
+        test_verify_job_setup(job, vec->tag, tag_len, kat_aead_job_verify_mode(ops, job_idx));
 
         return 0;
 }
@@ -123,11 +182,17 @@ kat_aead_job_check(const struct IMB_JOB *job, const struct aead_test *vec,
 {
         const size_t msg_len = vec->msgSize / 8;
         const void *expected = ops->cipher_direction == IMB_DIR_ENCRYPT ? vec->ct : vec->msg;
+        const enum test_verify_mode mode =
+                kat_aead_job_verify_mode(ops, (uint32_t) (uintptr_t) job->user_data2);
 
-        if (ops->verify != TEST_VERIFY_NONE) {
-                if (test_verify_job_check(job, vec->tag, vec->tagSize / 8, ops->verify, 1, err) < 0)
+        if (mode != TEST_VERIFY_NONE) {
+                /* errno of a mixed batch is checked once the whole batch is returned */
+                const int exp_err = (mode == TEST_VERIFY_PASS) ? 0 : IMB_ERR_JOB_AUTH_VERIFY_FAILED;
+
+                if (test_verify_job_check(job, vec->tag, vec->tagSize / 8, mode, 1,
+                                          (ops->verify == TEST_VERIFY_MIXED) ? exp_err : err) < 0)
                         return -1;
-                if (ops->verify != TEST_VERIFY_PASS)
+                if (mode != TEST_VERIFY_PASS)
                         return 0;
         }
 
@@ -227,9 +292,8 @@ kat_aead_test_submit_flush_mixed(struct IMB_MGR *mb_mgr, const struct aead_test 
                 job = IMB_GET_NEXT_JOB(mb_mgr);
                 if (job == NULL)
                         goto mixed_end;
-                if (kat_aead_prepare_job(mb_mgr, job, vec, ops_tab[i]) < 0)
+                if (kat_aead_prepare_job(mb_mgr, job, vec, i, ops_tab[i]) < 0)
                         goto mixed_end;
-                job->user_data2 = (void *) (uintptr_t) i;
                 job = IMB_SUBMIT_JOB(mb_mgr);
                 if (job != NULL) {
                         jobs_rx++;
@@ -316,7 +380,7 @@ kat_aead_test_submit_flush(struct IMB_MGR *mb_mgr, const struct aead_test *const
 {
         IMB_JOB *job;
         uint32_t jobs_rx = 0;
-        int ret = -1;
+        int ret = -1, err = 0;
 
         if (ops == NULL || num_jobs == 0 || kat_aead_validate_vec_tab(vec_tab, vec_tab_num) < 0)
                 return -1;
@@ -330,26 +394,27 @@ kat_aead_test_submit_flush(struct IMB_MGR *mb_mgr, const struct aead_test *const
                 if (job == NULL)
                         goto submit_end;
 
-                if (kat_aead_prepare_job(mb_mgr, job, kat_aead_get_vec(vec_tab, vec_tab_num, i),
+                if (kat_aead_prepare_job(mb_mgr, job, kat_aead_get_vec(vec_tab, vec_tab_num, i), i,
                                          ops) < 0)
                         goto submit_end;
 
-                job->user_data2 = (void *) (uintptr_t) i;
                 job = IMB_SUBMIT_JOB(mb_mgr);
+                err = kat_aead_last_errno(mb_mgr, err);
                 if (job != NULL) {
                         jobs_rx++;
-                        if (kat_aead_process_job(job, vec_tab, vec_tab_num, ops,
-                                                 imb_get_errno(mb_mgr)) < 0)
+                        if (kat_aead_process_job(job, vec_tab, vec_tab_num, ops, err) < 0)
                                 goto submit_end;
                 }
         }
 
         while ((job = IMB_FLUSH_JOB(mb_mgr)) != NULL) {
+                err = kat_aead_last_errno(mb_mgr, err);
                 jobs_rx++;
-                if (kat_aead_process_job(job, vec_tab, vec_tab_num, ops, imb_get_errno(mb_mgr)) < 0)
+                if (kat_aead_process_job(job, vec_tab, vec_tab_num, ops, err) < 0)
                         goto submit_end;
         }
-        ret = jobs_rx == num_jobs ? 0 : -1;
+        if (jobs_rx == num_jobs && kat_aead_mixed_errno_check(ops, num_jobs, err) == 0)
+                ret = 0;
 
 submit_end:
         /* Release any jobs still queued after an error. */
@@ -370,7 +435,7 @@ kat_aead_test_burst(struct IMB_MGR *mb_mgr, const struct aead_test *const *vec_t
         IMB_JOB aead_jobs[KAT_MAX_BURST_SIZE] = { 0 };
         IMB_JOB *prepared[KAT_MAX_BURST_SIZE] = { NULL };
         uint32_t prepared_jobs = 0, jobs_rx = 0, completed_jobs;
-        int ret = -1;
+        int ret = -1, err;
 
         if (ops == NULL || num_jobs == 0 || kat_aead_validate_vec_tab(vec_tab, vec_tab_num) < 0)
                 return -1;
@@ -384,11 +449,10 @@ kat_aead_test_burst(struct IMB_MGR *mb_mgr, const struct aead_test *const *vec_t
         for (uint32_t i = 0; i < num_jobs; i++) {
                 IMB_JOB *job = mode == KAT_AEAD_CCM_BURST ? &aead_jobs[i] : jobs[i];
 
-                if (kat_aead_prepare_job(mb_mgr, job, kat_aead_get_vec(vec_tab, vec_tab_num, i),
+                if (kat_aead_prepare_job(mb_mgr, job, kat_aead_get_vec(vec_tab, vec_tab_num, i), i,
                                          ops) < 0)
                         goto burst_end;
 
-                job->user_data2 = (void *) (uintptr_t) i;
                 prepared[prepared_jobs++] = job;
                 if (mode == KAT_AEAD_BURST)
                         imb_set_session(mb_mgr, job);
@@ -403,13 +467,13 @@ kat_aead_test_burst(struct IMB_MGR *mb_mgr, const struct aead_test *const *vec_t
         } else {
                 completed_jobs = IMB_SUBMIT_BURST(mb_mgr, num_jobs, jobs);
         }
+        err = imb_get_errno(mb_mgr);
 
         while (jobs_rx < num_jobs) {
                 for (uint32_t i = 0; i < completed_jobs; i++) {
                         IMB_JOB *job = mode == KAT_AEAD_CCM_BURST ? &aead_jobs[i] : jobs[i];
 
-                        if (kat_aead_process_job(job, vec_tab, vec_tab_num, ops,
-                                                 imb_get_errno(mb_mgr)) < 0)
+                        if (kat_aead_process_job(job, vec_tab, vec_tab_num, ops, err) < 0)
                                 goto burst_end;
                         jobs_rx++;
                 }
@@ -418,10 +482,11 @@ kat_aead_test_burst(struct IMB_MGR *mb_mgr, const struct aead_test *const *vec_t
                 if (mode == KAT_AEAD_CCM_BURST)
                         goto burst_end;
                 completed_jobs = IMB_FLUSH_BURST(mb_mgr, num_jobs - jobs_rx, jobs);
+                err = kat_aead_last_errno(mb_mgr, err);
                 if (completed_jobs == 0)
                         goto burst_end;
         }
-        ret = 0;
+        ret = kat_aead_mixed_errno_check(ops, num_jobs, err);
 
 burst_end:
         /* Generic bursts may leave work queued; AEAD bursts complete synchronously. */

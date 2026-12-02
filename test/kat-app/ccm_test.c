@@ -77,6 +77,45 @@ ccm_job_prepare(IMB_MGR *mb_mgr, IMB_JOB *job, const struct aead_test *vec, cons
         return 0;
 }
 
+/**
+ * @brief Tests library tag verification with IMB_AUTH_AES_CCM_VERIFY
+ *
+ * With the job and burst API: pass out-of-place, fail in-place with a mismatch
+ * in the first, middle and last tag byte, and mix matching and mismatched tags.
+ *
+ * @param [in]     mb_mgr      pointer to multi-buffer manager
+ * @param [in]     vector      test vector
+ * @param [in]     decrypt_ops decrypt job operations
+ * @param [in,out] ts          test suite context
+ * @param [in]     num_jobs    number of jobs
+ *
+ * @return 0 on success or -1 on failure
+ */
+static int
+test_ccm_verify(struct IMB_MGR *mb_mgr, const struct aead_test *vector,
+                const struct kat_aead_job_ops *decrypt_ops, struct test_suite_context *ts,
+                const int num_jobs)
+{
+        static const enum kat_aead_test_mode modes[] = { KAT_AEAD_SUBMIT_FLUSH, KAT_AEAD_BURST };
+
+        for (size_t m = 0; m < DIM(modes); m++)
+                for (enum test_verify_mode v = TEST_VERIFY_PASS; v <= TEST_VERIFY_MIXED; v++) {
+                        struct kat_aead_job_ops ops = *decrypt_ops;
+
+                        ops.verify = v;
+                        ops.in_place = (v != TEST_VERIFY_PASS && v != TEST_VERIFY_MIXED);
+                        if (kat_aead_test(mb_mgr, &vector, 1, num_jobs, &ops, NULL, modes[m]) < 0) {
+                                printf("AES-CCM verify mode %d error, N jobs = %d\n", (int) v,
+                                       num_jobs);
+                                test_suite_update(ts, 0, 1);
+                                return -1;
+                        }
+                        test_suite_update(ts, 1, 0);
+                }
+
+        return 0;
+}
+
 static void
 test_ccm_vectors(struct IMB_MGR *mb_mgr, const struct aead_test *vector, const uint32_t key_len,
                  struct test_suite_context *ts, const int num_jobs)
@@ -160,6 +199,12 @@ test_ccm_vectors(struct IMB_MGR *mb_mgr, const struct aead_test *vector, const u
                         return;
                 }
                 test_suite_update(ts, 1, 0);
+        }
+
+        if (test_ccm_verify(mb_mgr, vector, &decrypt_ops, ts, num_jobs) < 0) {
+                test_aligned_free(expkey);
+                test_aligned_free(dust);
+                return;
         }
 
         if (num_jobs == 1) {
