@@ -46,6 +46,8 @@ Fixes
 - Fixes stack misalignment when calling C functions with more than 4 arguments
   from assembly, causing ZUC-NCA6 crashes on Windows with GCC/MinGW builds.
 - Fixes out-of-bounds read in GHASH job API for tag lengths below 16 bytes.
+- Fixes missing XMM6-XMM15 save/restore on Windows in AVX512 type 1
+  DOCSIS SEC (AES-CBC + CRC32) decryption.
 
 Test Applications
 - Added chained NEA4/5/6 + NIA4/5/6 KAT test to imb-kat application.
