@@ -296,10 +296,10 @@ mksection .text
 
 %ifidn __OUTPUT_FORMAT__, win64
         %define XMM_STORAGE     16*10
-        %define GP_STORAGE      8*8
+        %define GP_STORAGE      9*8
 %else
         %define XMM_STORAGE     0
-        %define GP_STORAGE      6*8
+        %define GP_STORAGE      7*8
 %endif
 %define LANE_STORAGE    64
 %define KEYSTR_STORAGE  64*16
@@ -328,8 +328,8 @@ mksection .text
         vmovdqa [rsp + XMM_OFFSET + 7*16], xmm13
         vmovdqa [rsp + XMM_OFFSET + 8*16], xmm14
         vmovdqa [rsp + XMM_OFFSET + 9*16], xmm15
-        mov     [rsp + GP_OFFSET + 48], rdi
-        mov     [rsp + GP_OFFSET + 56], rsi
+        mov     [rsp + GP_OFFSET + 56], rdi
+        mov     [rsp + GP_OFFSET + 64], rsi
 %endif
         mov     [rsp + GP_OFFSET],      r12
         mov     [rsp + GP_OFFSET + 8],  r13
@@ -337,6 +337,10 @@ mksection .text
         mov     [rsp + GP_OFFSET + 24], r15
         mov     [rsp + GP_OFFSET + 32], rbx
         mov     [rsp + GP_OFFSET + 40], rax ;; rsp pointer
+        mov     [rsp + GP_OFFSET + 48], rbp
+        ;; rbp is the frame base for the keystream and lane lengths, so the
+        ;; shared cipher functions can address them at any call depth
+        mov     rbp, rsp
 %endmacro
 
 %macro FUNC_RESTORE 0
@@ -357,14 +361,15 @@ mksection .text
         vmovdqa xmm13, [rsp + XMM_OFFSET + 7*16]
         vmovdqa xmm14, [rsp + XMM_OFFSET + 8*16]
         vmovdqa xmm15, [rsp + XMM_OFFSET + 9*16]
-        mov     rdi, [rsp + GP_OFFSET + 48]
-        mov     rsi, [rsp + GP_OFFSET + 56]
+        mov     rdi, [rsp + GP_OFFSET + 56]
+        mov     rsi, [rsp + GP_OFFSET + 64]
 %endif
         mov     r12, [rsp + GP_OFFSET]
         mov     r13, [rsp + GP_OFFSET + 8]
         mov     r14, [rsp + GP_OFFSET + 16]
         mov     r15, [rsp + GP_OFFSET + 24]
         mov     rbx, [rsp + GP_OFFSET + 32]
+        mov     rbp, [rsp + GP_OFFSET + 48]
         mov     rsp, [rsp + GP_OFFSET + 40]
 %endmacro
 
@@ -1061,14 +1066,14 @@ mksection .text
         vpsubd  %%OUT{k7}, %%OUT, %%MASK31
 %endmacro
 
-;; In the unrolled CIPHER64B the LFSR words of the current round are kept in
+;; In the unrolled cipher cores the LFSR words of the current round are kept in
 ;; ZMM registers named LFSR_0 - LFSR_15 (zmm8 and zmm17-31 are free during the
 ;; rounds). LFSR_i holds s_i; after each round the names are rotated, so the
 ;; round code uses fixed names and no row index arithmetic.
 
 ;; Names for round 1, where s_i is physical state row (i + 1) % 16
 ;; (the rolled loop's mapping). Physical row p is loaded into / stored from
-;; zmm17 + p (rows 0-14) or zmm8 (row 15). CIPHER64B runs 16 rounds, and so
+;; zmm17 + p (rows 0-14) or zmm8 (row 15). A cipher core runs 16 rounds, and so
 ;; 16 rotations, which restores these names for the next instance.
 %xdefine LFSR_0  zmm18
 %xdefine LFSR_1  zmm19
@@ -1115,7 +1120,7 @@ mksection .text
 ; - Bit reorganization: X0-X3 from the LFSR registers
 ; - F function (NONLIN_FUN16): W from X0-X2, R1 and R2 updated
 ; - Keystream word Z = X3 ^ W, byte swapped and stored to
-;   [rsp + KEYSTR_OFFSET + (R - 1)*64]
+;   [rbp + KEYSTR_OFFSET + (R - 1)*64]
 ; - LFSR update: s16 written to LFSR_0's register (s0 is no longer needed).
 ;   The caller then rotates the register names (LFSR_NAMES_ROTATE).
 ;
@@ -1156,7 +1161,7 @@ mksection .text
         ;; Keystream word Z = X3 ^ W, bytes swapped to XOR with data later
         vpxorq  zmm16, zmm7
         vpshufb zmm16, [rel swap_mask]
-        vmovdqa64 [rsp + KEYSTR_OFFSET + (%%R - 1)*64], zmm16
+        vmovdqa64 [rbp + KEYSTR_OFFSET + (%%R - 1)*64], zmm16
 
         ;; LFSR update:
         ;; s16 = (2^15*s15 + 2^17*s13 + 2^21*s10 + 2^20*s4 + (1 + 2^8)*s0 [+ W >> 1])
@@ -2117,13 +2122,17 @@ ZUC_KEYGEN_SKIP8_16:
         ret
 
 ;;
-;; Encrypts up to 64 bytes of data
+;; Encrypts up to 64 bytes of data, in two parts:
 ;;
+;; CIPHER64B_CORE (emitted once per mode, as cipher64b_core_work and
+;; cipher64b_core_init, and called from CIPHER64B):
 ;; 1 - Reads R1 & R2 and loads the 16 LFSR rows into ZMM registers (LFSR_0-15)
 ;; 2 - Generates 64 bytes of keystream per lane in 16 unrolled rounds of 4 bytes
 ;;     (ZUC_ROUND16_REG); the LFSR stays in registers, the register names rotate
 ;;     after each round, and each round's keystream word goes to the stack
-;; 3 - Writes the LFSR rows and R1 & R2 back for the lanes in LANE_MASK
+;; 3 - Writes the LFSR rows and R1 & R2 back (all 16 lanes)
+;;
+;; CIPHER64B (inlined at each use, after a call to the work or the init core):
 ;; 4 - Transposes the registers containing chunks of 4 bytes of KS for each buffer
 ;; 5 - ZMM16-31 will contain 64 bytes of KS for each buffer
 ;; 6 - Reads 64 bytes of data for each buffer, XOR with KS and writes the ciphertext
@@ -2131,32 +2140,25 @@ ZUC_KEYGEN_SKIP8_16:
 ;; Always 16 rounds: the LFSR register names (see LFSR_NAMES_ROTATE) are back to
 ;; their initial mapping only after 16 rounds.
 ;;
-;; Parameter 5 selects byte masking: 0 = full blocks, 1 = common-prefix final
-;; block (length 0 means 64), 2 = tails (literal lengths 0 through 64).
+;; Init mode (CIPHER64B with mode init, init lanes in k4): each round
+;; runs in init mode: init lanes add W >> 1 to the LFSR feedback, while W is
+;; zeroed for work lanes, which gives the work mode result (no W feedback).
+;; This allows init and cipher to run in parallel. Work-only calls use the
+;; work core, which skips the extra init-mode feedback term in every round.
 ;;
-;; Optional 16th parameter: INIT_KMASK - k-register with bits set for init lanes
-;; When provided, each round runs in init mode: init lanes add W >> 1 to the LFSR
-;; feedback, while W is zeroed for work lanes, which gives the work mode result
-;; (no W feedback). This allows init and cipher to run in parallel.
-;;
-;; Clobbers rdi when INIT_KMASK is passed
-;;
-%macro CIPHER64B 14-15
-%define %%NROUNDS      %1
-%define %%BYTE_MASK    %2
-%define %%OFFSET       %3
-%define %%LAST_ROUND   %4
-%define %%MASK_31      %5
-%define %%X0           %6
-%define %%X1           %7
-%define %%X2           %8
-%define %%W            %9
-%define %%R1           %10
-%define %%R2           %11
-%define %%STATE        %12
-%define %%TMP          %13
-%define %%TMP2         %14
-%define %%INIT_KMASK   %15
+%macro CIPHER64B_CORE 1
+%define %%MODE         %1  ; init or work
+
+%define %%MASK_31      zmm0
+%define %%X0           zmm10
+%define %%X1           zmm11
+%define %%X2           zmm12
+%define %%R1           zmm14
+%define %%R2           zmm15
+%define %%STATE        rax
+%define %%INIT_KMASK   k4
+
+        vmovdqa64   %%MASK_31, [rel mask31]
 
         ; Read R1/R2
         vmovdqa32   %%R1, [%%STATE + OFS_R1]
@@ -2172,8 +2174,8 @@ ZUC_KEYGEN_SKIP8_16:
         ; Generate 16*4B of keystream in 16 unrolled rounds. Each round writes
         ; s16 to LFSR_0's register; the rotation then names it LFSR_15.
 %assign %%RND 1
-%rep %%NROUNDS
-%if %0 == 15
+%rep 16
+%ifidn %%MODE, init
         ZUC_ROUND16_REG %%RND, init, %%STATE, %%MASK_31, \
                         %%X0, %%X1, %%X2, %%R1, %%R2, %%INIT_KMASK
 %else
@@ -2185,7 +2187,7 @@ ZUC_KEYGEN_SKIP8_16:
 %endrep
         ; 16 rotations restored the initial names, so the rows go back to the
         ; rows they were loaded from. All 16 lanes are updated, so the state is
-        ; stored unmasked: the next CIPHER64B reloads it with full loads, and
+        ; stored unmasked: the next block reloads it with full loads, and
         ; those can only be forwarded from unmasked stores.
 %assign %%I 0
 %rep 16
@@ -2193,15 +2195,56 @@ ZUC_KEYGEN_SKIP8_16:
 %assign %%I (%%I + 1)
 %endrep
 
-align_label
-%%exit_loop_cipher:
         vmovdqa64   [%%STATE + OFS_R1], %%R1
         vmovdqa64   [%%STATE + OFS_R2], %%R2
+%endmacro
+
+;;
+;; Shared 16-round ZUC cores, called from CIPHER64B: one for work-only
+;; calls and one for calls that mix init and work lanes.
+;;   in:  rax = state pointer, rbp = FUNC_SAVE frame base,
+;;        k4 = init lanes (init core only)
+;;   out: keystream at [rbp + KEYSTR_OFFSET + i*64]
+;;   clobbers: zmm0-zmm12, zmm14-zmm31, k7
+;; The keystream is addressed through rbp (the frame base set by FUNC_SAVE), so
+;; the cores work at any call depth.
+;;
+align_function
+cipher64b_core_work:
+        CIPHER64B_CORE work
+        ret
+
+align_function
+cipher64b_core_init:
+        CIPHER64B_CORE init
+        ret
+
+;;
+;; One 64-byte block of the cipher for 16 lanes: calls the work or the init
+;; core, then transposes the keystream and XORs it with the input.
+;;   in:  rax = state pointer, rbp = FUNC_SAVE frame base,
+;;        buf_idx = offset into the buffers,
+;;        k2 = byte mask register (clobbered),
+;;        k4 = init lanes (init only, they skip the output writes; clobbers rdi)
+;; Parameter 1 selects byte masking: 0 = full blocks, 1 = last block, with
+;; literal per-lane byte counts 0 through 64 read from [rbp + LANE_OFFSET].
+;; Parameter 2 is the mode, work or init: init selects the init core, and the
+;; init lanes (k4) skip the output writes.
+;; The keystream and lane lengths are addressed through rbp (see FUNC_SAVE).
+;;
+%macro CIPHER64B 2
+%define %%LAST_ROUND   %1
+%define %%MODE         %2   ; work or init
+%define %%BYTE_MASK    k2
+%define %%OFFSET       buf_idx
+%define %%INIT_KMASK   k4
+
+        call    cipher64b_core_ %+ %%MODE
 
 %assign %%I 0
 %assign %%IDX 16
 %rep 16
-        vmovdqa64 zmm %+ %%IDX, [rsp + KEYSTR_OFFSET + %%I*64]
+        vmovdqa64 zmm %+ %%IDX, [rbp + KEYSTR_OFFSET + %%I*64]
 %assign %%I (%%I + 1)
 %assign %%IDX (%%IDX + 1)
 %endrep
@@ -2216,8 +2259,6 @@ align_label
 
         ;; XOR Input buffer with keystream
 %if %%LAST_ROUND == 1
-        lea     rbx, [rel byte64_len_to_mask_table]
-%elif %%LAST_ROUND == 2
         mov     rbx, -1
 %endif
         ;; Read all 16 streams using registers r12-15 into registers zmm0-15
@@ -2228,13 +2269,9 @@ align_label
 %if %%LAST_ROUND != 0
         ;; Read number of bytes left to encrypt for the lane stored in stack
         ;; and construct byte mask to read from input pointer
-        movzx   r12d, word [rsp + LANE_OFFSET + j*2]
-%if %%LAST_ROUND == 2
+        movzx   r12d, word [rbp + LANE_OFFSET + j*2]
         bzhi    r12, rbx, r12
         kmovq   %%BYTE_MASK, r12
-%else
-        kmovq   %%BYTE_MASK, [rbx + r12*8]
-%endif
 %endif
         mov     APPEND(r, k), [pIn + i]
 %if %%LAST_ROUND == 0
@@ -2259,7 +2296,7 @@ align_label
 %endrep
 
         ;; Write output for all 16 buffers (zmm16-31) using registers r12-15
-%if %0 == 15
+%ifidn %%MODE, init
         kmovw   edi, %%INIT_KMASK
 %endif
 
@@ -2267,20 +2304,16 @@ align_label
 %assign j 16
 %assign k 12
 %rep 16
-%if %0 == 15
+%ifidn %%MODE, init
         bt      edi, (j - 16)
-        jc      %%skip_output_ %+ j     ;; init lanes: skip movzx + kmovq + write (LAST_ROUND and full blocks)
+        jc      %%skip_output_ %+ j     ;; init lanes: skip movzx + kmovq + write (masked and full blocks)
 %endif
 %if %%LAST_ROUND != 0
         ;; Read length to encrypt for the lane stored in stack
         ;; and construct byte mask to write to output pointer
-        movzx   r12d, word [rsp + LANE_OFFSET + (j-16)*2]
-%if %%LAST_ROUND == 2
+        movzx   r12d, word [rbp + LANE_OFFSET + (j-16)*2]
         bzhi    r12, rbx, r12
         kmovq   %%BYTE_MASK, r12
-%else
-        kmovq   %%BYTE_MASK, [rbx + r12*8]
-%endif
 %endif
         mov     APPEND(r, k), [pOut + i]
 %if %%LAST_ROUND == 0
@@ -2289,7 +2322,7 @@ align_label
 %else
         vmovdqu8 [APPEND(r, k) + %%OFFSET]{%%BYTE_MASK}, APPEND(zmm, j)
 %endif
-%if %0 == 15
+%ifidn %%MODE, init
 %%skip_output_ %+ j:
 %endif
 %assign k 12 + ((j + 1) % 3)
@@ -2348,9 +2381,7 @@ loop:
         cmp     min_length, 64
         jl      exit_loop
 
-        vmovdqa64 zmm0, [rel mask31]
-
-        CIPHER64B 16, k2, buf_idx, 0, zmm0, zmm10, zmm11, zmm12, zmm13, zmm14, zmm15, rax, r14, r15
+        CIPHER64B 0, work
 
         sub     min_length, 64
         add     buf_idx, 64
@@ -2427,8 +2458,7 @@ tail_block:
 
         ; k1 (0xAAAAAAAA) and rax (state pointer) keep their values from entry
         xor     buf_idx, buf_idx
-        vmovdqa64 zmm0, [rel mask31]
-        CIPHER64B 16, k2, buf_idx, 2, zmm0, zmm10, zmm11, zmm12, zmm13, zmm14, zmm15, rax, r14, r15
+        CIPHER64B 1, work
 
         ; Advance each pointer by its own consumed byte count, not a shared offset.
         vmovdqa ymm0, [rsp + LANE_OFFSET]
@@ -2533,7 +2563,11 @@ CIPHER_INIT_16:
         ; Calculate number of bytes to encrypt in the last block (0 means 64),
         ; for each lane, and store it in stack to be used in the last block
         vpsubw  ymm1, ymm2 ; Bytes to encrypt in all lanes
-        vpandq  ymm1, [rel all_3fs] ; Number of final bytes for each lane
+        ; Literal count 1..64 (0 means 64): ((x - 1) & 63) + 1
+        vpcmpeqd ymm3, ymm3, ymm3 ; -1
+        vpaddw  ymm1, ymm1, ymm3
+        vpandq  ymm1, [rel all_3fs]
+        vpsubw  ymm1, ymm1, ymm3 ; Number of final bytes for each lane
         vmovdqa [rsp + LANE_OFFSET], ymm1
 
         ; Load state pointer in RAX
@@ -2555,9 +2589,7 @@ ci_loop:
         cmp     min_length, 64
         jl      ci_exit_loop
 
-        vmovdqa64 zmm0, [rel mask31]
-
-        CIPHER64B 16, k2, buf_idx, 0, zmm0, zmm10, zmm11, zmm12, zmm13, zmm14, zmm15, rax, r14, r15, k4
+        CIPHER64B 0, init
 
         sub     min_length, 64
         add     buf_idx, 64
@@ -2570,9 +2602,7 @@ ci_exit_loop:
         or      min_length, min_length
         jz      ci_no_final_rounds
 
-        vmovdqa64 zmm0, [rel mask31]
-
-        CIPHER64B 16, k2, buf_idx, 1, zmm0, zmm10, zmm11, zmm12, zmm13, zmm14, zmm15, rax, r14, r15, k4
+        CIPHER64B 1, init
         add     buf_idx, 64
 
 align_label
@@ -2665,7 +2695,7 @@ ZUC128_LFSR_LOAD:
         shl     arg4, 2                           ; arg4 = lane * 4 (byte offset, for R1/R2)
 
         ;; Scatter LFSR registers to transposed state with +1 rotation.
-        ;; S_i stored at position (i+1)%16 so CIPHER64B round 1 correctly
+        ;; S_i stored at position (i+1)%16 so cipher round 1 correctly
         ;; reads S_j from position (1+j)%16 = (j+1)%16.
         ;;
         ;; Use full-width masked stores (vmovdqu32{k1}) instead of 4-byte vpextrd stores.
