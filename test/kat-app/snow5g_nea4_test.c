@@ -147,6 +147,53 @@ test_vectors(IMB_MGR *mgr, struct test_suite_context *ctx, const struct cipher_t
         }
 }
 
+#define NEA4_LONG_LEN (2048 + 5) /* several runs in a flush with idle lanes */
+
+/**
+ * @brief Flush paths: long jobs with idle lanes, a single job, and jobs with equal block counts
+ * where the one with a tail is left alone in its tail block (both orders, as the free lanes
+ * vary). Each job takes the next unused vector of the message length it needs.
+ */
+static void
+test_flush_paths(IMB_MGR *mgr, struct test_suite_context *ctx, const struct cipher_test *vectors)
+{
+        static const size_t cases[][3] = {
+                { NEA4_LONG_LEN },
+                { NEA4_LONG_LEN, NEA4_LONG_LEN },
+                { NEA4_LONG_LEN, 64, NEA4_LONG_LEN },
+                { 16 * 8 + 5, 16 * 8 },
+                { 16 * 8, 16 * 8 + 5 },
+                { 16 * 20 + 9, 16 * 20 },
+                { 16 * 20, 16 * 20 + 9 },
+                { 16 * 8 + 5, 16 * 8, 16 * 8 },
+                { 16 * 8, 16 * 8, 16 * 8 + 5 },
+        };
+
+        for (size_t case_idx = 0; case_idx < DIM(cases); case_idx++) {
+                const size_t *lens = cases[case_idx];
+                const struct cipher_test *tab[DIM(cases[0])];
+                uint32_t num_jobs;
+
+                for (num_jobs = 0; num_jobs < DIM(cases[0]) && lens[num_jobs] != 0; num_jobs++) {
+                        const struct cipher_test *v = vectors;
+                        uint32_t skip = 0; /* vectors of this length taken by earlier jobs */
+
+                        for (uint32_t prev = 0; prev < num_jobs; prev++)
+                                skip += (lens[prev] == lens[num_jobs]);
+                        for (; v->msg != NULL; v++)
+                                if (v->msgSize / 8 == lens[num_jobs] && skip-- == 0)
+                                        break;
+                        tab[num_jobs] = (v->msg != NULL) ? v : NULL;
+                }
+                if (kat_cipher_test_submit_flush(mgr, tab, num_jobs, num_jobs, &snow5g_nea4_ops)) {
+                        printf("Error flush paths, case %zu\n", case_idx);
+                        test_suite_update(ctx, 0, 1);
+                } else {
+                        test_suite_update(ctx, 1, 0);
+                }
+        }
+}
+
 int
 snow5g_nea4_test(IMB_MGR *mgr)
 {
@@ -162,6 +209,7 @@ snow5g_nea4_test(IMB_MGR *mgr)
         for (uint32_t i = 0; i < test_num_jobs_size; i++)
                 test_vectors(mgr, &ctx, snow5g_nea4_vectors, test_num_jobs[i]);
         test_mixed_lengths(mgr, &ctx, snow5g_nea4_vectors);
+        test_flush_paths(mgr, &ctx, snow5g_nea4_vectors);
 
         free_snow5g_nea4_vectors(jctx);
         return test_suite_end(&ctx);
