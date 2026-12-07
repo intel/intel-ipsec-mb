@@ -76,4 +76,53 @@ coeff_from_nibble_2(uint32_t nibble, uint32_t *out)
         return 0;
 }
 
+/*
+ * Branch-free CoeffFromHalfByte() building blocks for the multi-buffer
+ * sampler. The coefficient is always computed and the caller always stores it,
+ * advancing the output index by the 0/1 acceptance flag. Both the acceptance
+ * flag and the sign mask go through value_barrier_32() so that the compiler
+ * cannot reason about their value ranges and re-introduce data-dependent
+ * branches (e.g. clang turns an inlined reduce_once() into jumps).
+ */
+static ossl_inline uint32_t
+nibble_accept(const int eta, const uint32_t nibble)
+{
+        const uint32_t bound = (eta == ML_DSA_ETA_4) ? 9 : 15;
+
+        return value_barrier_32((nibble - bound) >> 31); /* nibble < bound */
+}
+
+static ossl_inline uint32_t
+nibble_to_coeff(const int eta, const uint32_t nibble)
+{
+        const uint32_t v = (eta == ML_DSA_ETA_4) ? 4 - nibble : 2 - MOD5(nibble);
+
+        /* v is in -11..4 (eta = 4) or -2..2 (eta = 2); add q if negative */
+        return v + (value_barrier_32(0u - (v >> 31)) & ML_DSA_Q);
+}
+
+/*
+ * Rejection-samples coefficients from one block of SHAKE256 output into
+ * coeffs[idx..255]. Returns the updated number of sampled coefficients.
+ * Callers should pass a compile-time constant eta so that the per-nibble
+ * code is specialized once inlined.
+ */
+static ossl_inline uint32_t
+rej_bounded_block(const int eta, uint32_t *coeffs, uint32_t idx, const uint8_t *in,
+                  const size_t len)
+{
+        for (size_t i = 0; i < len && idx < ML_DSA_NUM_POLY_COEFFICIENTS; i++) {
+                const uint32_t z0 = in[i] & 0x0F;
+                const uint32_t z1 = in[i] >> 4;
+
+                coeffs[idx] = nibble_to_coeff(eta, z0);
+                idx += nibble_accept(eta, z0);
+                if (idx >= ML_DSA_NUM_POLY_COEFFICIENTS)
+                        break;
+                coeffs[idx] = nibble_to_coeff(eta, z1);
+                idx += nibble_accept(eta, z1);
+        }
+        return idx;
+}
+
 #endif /* ML_DSA_SAMPLE_HELPERS_H */

@@ -162,13 +162,13 @@ ML_DSA_VECTOR_EXPAND_MASK(VECTOR *out, const uint8_t rho_prime[ML_DSA_RHO_PRIME_
 }
 
 static ossl_unused int
-ML_DSA_REJ_BOUNDED_POLY_MB(COEFF_FROM_NIBBLE_FUNC *coef_from_nibble,
-                           const uint8_t *seeds[ML_DSA_SHAKE_X4_BATCH_SIZE], const size_t seed_len,
-                           POLY *outs[ML_DSA_SHAKE_X4_BATCH_SIZE], const size_t count)
+ML_DSA_REJ_BOUNDED_POLY_MB(const int eta, const uint8_t *seeds[ML_DSA_SHAKE_X4_BATCH_SIZE],
+                           const size_t seed_len, POLY *outs[ML_DSA_SHAKE_X4_BATCH_SIZE],
+                           const size_t count)
 {
         ML_DSA_X4_CTX ctx;
         uint8_t blocks[ML_DSA_SHAKE_X4_BATCH_SIZE][SHAKE256_BLOCKSIZE];
-        int coeff_idx[ML_DSA_SHAKE_X4_BATCH_SIZE] = { 0, 0, 0, 0 };
+        uint32_t coeff_idx[ML_DSA_SHAKE_X4_BATCH_SIZE] = { 0, 0, 0, 0 };
         size_t done_mask = 0;
         size_t lane;
 
@@ -186,29 +186,18 @@ ML_DSA_REJ_BOUNDED_POLY_MB(COEFF_FROM_NIBBLE_FUNC *coef_from_nibble,
                         if (done_mask & ((size_t) 1 << lane))
                                 continue;
 
-                        const uint8_t *b = blocks[lane];
-                        const uint8_t *end = b + SHAKE256_BLOCKSIZE;
+                        /* constant eta per call so each inlined copy is specialized */
+                        if (eta == ML_DSA_ETA_4)
+                                coeff_idx[lane] = rej_bounded_block(ML_DSA_ETA_4, outs[lane]->coeff,
+                                                                    coeff_idx[lane], blocks[lane],
+                                                                    SHAKE256_BLOCKSIZE);
+                        else
+                                coeff_idx[lane] = rej_bounded_block(ML_DSA_ETA_2, outs[lane]->coeff,
+                                                                    coeff_idx[lane], blocks[lane],
+                                                                    SHAKE256_BLOCKSIZE);
 
-                        for (; b < end && coeff_idx[lane] < ML_DSA_NUM_POLY_COEFFICIENTS; b++) {
-                                uint32_t z0 = *b & 0x0F;
-                                uint32_t z1 = *b >> 4;
-
-                                if (coef_from_nibble(z0, &outs[lane]->coeff[coeff_idx[lane]]))
-                                        coeff_idx[lane]++;
-
-                                if (coeff_idx[lane] >= ML_DSA_NUM_POLY_COEFFICIENTS) {
-                                        done_mask |= ((size_t) 1 << lane);
-                                        break;
-                                }
-
-                                if (coef_from_nibble(z1, &outs[lane]->coeff[coeff_idx[lane]]))
-                                        coeff_idx[lane]++;
-
-                                if (coeff_idx[lane] >= ML_DSA_NUM_POLY_COEFFICIENTS) {
-                                        done_mask |= ((size_t) 1 << lane);
-                                        break;
-                                }
-                        }
+                        if (coeff_idx[lane] >= ML_DSA_NUM_POLY_COEFFICIENTS)
+                                done_mask |= ((size_t) 1 << lane);
                 }
         }
 
@@ -281,9 +270,6 @@ ML_DSA_VECTOR_EXPAND_S(EVP_MD_CTX *h_ctx, const EVP_MD *md, const int eta, const
         const uint8_t *seeds[ML_DSA_SHAKE_X4_BATCH_SIZE];
         const size_t seed_len = sizeof(derived_seeds[0]);
         POLY *polys[ML_DSA_SHAKE_X4_BATCH_SIZE];
-        COEFF_FROM_NIBBLE_FUNC *coef_from_nibble_fn =
-                (eta == ML_DSA_ETA_4) ? coeff_from_nibble_4 : coeff_from_nibble_2;
-
         (void) h_ctx;
         (void) md;
 
@@ -306,7 +292,7 @@ ML_DSA_VECTOR_EXPAND_S(EVP_MD_CTX *h_ctx, const EVP_MD *md, const int eta, const
                                 polys[b] = &s2->poly[poly_idx - l];
                 }
 
-                if (!ML_DSA_REJ_BOUNDED_POLY_MB(coef_from_nibble_fn, seeds, seed_len, polys,
+                if (!ML_DSA_REJ_BOUNDED_POLY_MB(eta, seeds, seed_len, polys,
                                                 ML_DSA_SHAKE_X4_BATCH_SIZE))
                         goto err;
         }
@@ -326,8 +312,7 @@ ML_DSA_VECTOR_EXPAND_S(EVP_MD_CTX *h_ctx, const EVP_MD *md, const int eta, const
                                 polys[b] = &s2->poly[poly_idx - l];
                 }
 
-                if (!ML_DSA_REJ_BOUNDED_POLY_MB(coef_from_nibble_fn, seeds, seed_len, polys,
-                                                batch_count))
+                if (!ML_DSA_REJ_BOUNDED_POLY_MB(eta, seeds, seed_len, polys, batch_count))
                         goto err;
         }
 
