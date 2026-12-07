@@ -524,61 +524,6 @@ mksection .text
         vpunpckhqdq     %%IN03, %%K1, %%T1
 %endmacro
 
-;
-; Performs a 4x16 32-bit transpose
-;
-; Input (each item is a 32-bit word):
-; A0 A1 .. A15
-; B0 B1 .. B15
-; C0 C1 .. C15
-; D0 D1 .. D15
-;
-; Output (each item is a 32-bit word):
-; A0  B0  C0  D0  A1  B1 ..  C3  D3
-; A4  B4  C4  D4  A5  B5 ..  C7  D7
-; A8  B8  C8  D8  A9  B9 ..  C11 D11
-; A12 B12 C12 D12 A13 B13 .. C15 D15
-;
-%macro TRANSPOSE4_U32 16
-%define %%IN00 %1  ; [in/out] Input row 0 / Output column 0
-%define %%IN01 %2  ; [in/out] Input row 1 / Output column 1
-%define %%IN02 %3  ; [in/out] Input row 2 / Output column 2
-%define %%IN03 %4  ; [in/out] Input row 3 / Output column 3
-%define %%T0   %5  ; [clobbered] Temporary ZMM register
-%define %%T1   %6  ; [clobbered] Temporary ZMM register
-%define %%T2   %7  ; [clobbered] Temporary ZMM register
-%define %%T3   %8  ; [clobbered] Temporary ZMM register
-%define %%K0   %9  ; [clobbered] Temporary ZMM register
-%define %%K1   %10 ; [clobbered] Temporary ZMM register
-%define %%K2   %11 ; [clobbered] Temporary ZMM register
-%define %%K3   %12 ; [clobbered] Temporary ZMM register
-%define %%H0   %13 ; [clobbered] Temporary ZMM register
-%define %%H1   %14 ; [clobbered] Temporary ZMM register
-%define %%H2   %15 ; [clobbered] Temporary ZMM register
-%define %%H3   %16 ; [clobbered] Temporary ZMM register
-
-        vpunpckldq      %%K0, %%IN00, %%IN01
-        vpunpckhdq      %%K1, %%IN00, %%IN01
-        vpunpckldq      %%T0, %%IN02, %%IN03
-        vpunpckhdq      %%T1, %%IN02, %%IN03
-
-        vpunpcklqdq     %%K2, %%K0, %%T0
-        vpunpckhqdq     %%T2, %%K0, %%T0
-        vpunpcklqdq     %%K3, %%K1, %%T1
-        vpunpckhqdq     %%T3, %%K1, %%T1
-
-        vshufi64x2      %%H0, %%K2, %%T2, 0x44
-        vshufi64x2      %%H1, %%K2, %%T2, 0xee
-        vshufi64x2      %%H2, %%K3, %%T3, 0x44
-        vshufi64x2      %%H3, %%K3, %%T3, 0xee
-
-        vshufi64x2      %%IN00, %%H0, %%H2, 0x88
-        vshufi64x2      %%IN01, %%H0, %%H2, 0xdd
-        vshufi64x2      %%IN02, %%H1, %%H3, 0x88
-        vshufi64x2      %%IN03, %%H1, %%H3, 0xdd
-
-%endmacro
-
 ;;
 ;; Load LFSR register from memory into XMM register
 ;;
@@ -3048,72 +2993,6 @@ align_label
         shl     rcx, 3
         rol     %%IN_OFFSET_OUT_KS, cl
         mov     rcx, %%TMP1
-%endmacro
-;
-; Reads two qwords of KS, overlapped by 4 bytes (e.g. KS[0-7] and KS[4-11]),
-; rotates both qwords by LEN % 32, and store the results as a single qword,
-; where lower dword is the result of rotation on first qword, and upper dword
-; is the rotation on second dword.
-;
-%macro READ_AND_ROTATE_KS_QWORD 5
-%define %%KS_ADDR          %1 ; [in] Base address of KS to read
-%define %%LEN_BUF          %2 ; [in] Remaining bytes of data
-%define %%IN_OFFSET_OUT_KS %3 ; [in/out] Offset to read qwords of KS
-%define %%TMP1             %4 ; [clobbered] Temporary GP register
-%define %%TMP2             %5 ; [clobbered] Temporary GP register
-
-        mov     %%TMP2, %%IN_OFFSET_OUT_KS
-        and     %%TMP2, 0xf
-        ; Read last three dwords of KS, which can be scattered or contiguous
-        ; (First dword can be at the end of a 16-byte chunk and the other
-        ;  two dwords in the next chunk; first two dwords can be at the end of
-        ;  a 16-byte chunk and the other dword in the next chunk; or all three
-        ;  dwords can be in the same 16-byte chunk)
-        cmp     %%TMP2, 8
-        je      %%_read_8B_4B
-        cmp     %%TMP2, 12
-        je      %%_read_4B_8B
-
-        ;; All 12 bytes of KS are contiguous
-align_label
-%%_read_12B:
-        mov     %%TMP1, [%%KS_ADDR + %%IN_OFFSET_OUT_KS]
-        mov     %%IN_OFFSET_OUT_KS, [%%KS_ADDR + %%IN_OFFSET_OUT_KS + 4]
-        jmp     %%_ks_qwords_read
-
-        ;; The first 8 bytes of KS are contiguous, the other 4 are separated
-align_label
-%%_read_8B_4B:
-        mov     %%TMP1, [%%KS_ADDR + %%IN_OFFSET_OUT_KS]
-        ; Read last 4 bytes of first segment and first 4 bytes of second segment
-        mov     DWORD(%%TMP2), [%%KS_ADDR + %%IN_OFFSET_OUT_KS + 4]
-        mov     DWORD(%%IN_OFFSET_OUT_KS), [%%KS_ADDR + %%IN_OFFSET_OUT_KS + (8+48)]
-        shl     %%IN_OFFSET_OUT_KS, 32
-        or      %%IN_OFFSET_OUT_KS, %%TMP2
-
-        jmp     %%_ks_qwords_read
-        ;; The first 8 bytes of KS are separated, the other 8 are contiguous
-align_label
-%%_read_4B_8B:
-        mov     DWORD(%%TMP1), [%%KS_ADDR + %%IN_OFFSET_OUT_KS]
-        mov     DWORD(%%TMP2), [%%KS_ADDR + %%IN_OFFSET_OUT_KS + (4+48)]
-        shl     %%TMP2, 32
-        or      %%TMP1, %%TMP2
-        mov     %%IN_OFFSET_OUT_KS, [%%KS_ADDR + %%IN_OFFSET_OUT_KS + (4+48)]
-align_label
-%%_ks_qwords_read:
-        ; Rotate left by (LEN_BUF % 4) * 8 bits
-        mov     %%TMP2, rcx
-        mov     rcx, %%LEN_BUF
-        and     rcx, 0x3
-        shl     rcx, 3
-        rol     %%TMP1, cl
-        rol     %%IN_OFFSET_OUT_KS, cl
-        mov     rcx, %%TMP2
-
-        shl     %%IN_OFFSET_OUT_KS, 32
-        mov     DWORD(%%TMP1), DWORD(%%TMP1) ; Clear top 32 bits
-        or      %%IN_OFFSET_OUT_KS, %%TMP1
 %endmacro
 
 %macro REMAINDER_16 12
