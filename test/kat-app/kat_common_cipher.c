@@ -13,6 +13,9 @@
 #include "kat_common_cipher.h"
 
 #define KAT_MAX_BURST_SIZE IMB_MAX_BURST_SIZE
+/* Bytes after each output that the job must not write */
+#define KAT_GUARD_SIZE 16
+#define KAT_GUARD_BYTE 0xa5
 
 static int
 kat_cipher_validate_vec_tab(const struct cipher_test *const *vec_tab, const uint32_t vec_tab_num)
@@ -113,6 +116,13 @@ kat_cipher_job_check(const struct IMB_JOB *job, const struct cipher_test *vec,
                 return -1;
         }
 
+        for (size_t i = 0; i < KAT_GUARD_SIZE; i++) {
+                if (target[msg_len + i] != KAT_GUARD_BYTE) {
+                        hexdump(stderr, "Output overrun", &target[msg_len], KAT_GUARD_SIZE);
+                        return -1;
+                }
+        }
+
         return 0;
 }
 
@@ -186,11 +196,12 @@ kat_cipher_alloc_targets(const struct cipher_test *const *vec_tab, const uint32_
                 const size_t msg_len = vec->msgSize / 8;
 
                 /* Every job needs an independent destination for out-of-order completion. */
-                targets[i] = malloc(msg_len == 0 ? 1 : msg_len);
+                targets[i] = malloc(msg_len + KAT_GUARD_SIZE);
                 if (targets[i] == NULL) {
                         kat_cipher_free_targets(targets, num_jobs);
                         return NULL;
                 }
+                memset(&targets[i][msg_len], KAT_GUARD_BYTE, KAT_GUARD_SIZE);
         }
 
         return targets;
